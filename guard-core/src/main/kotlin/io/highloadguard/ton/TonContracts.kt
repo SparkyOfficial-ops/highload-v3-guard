@@ -26,7 +26,7 @@ class TonNetworkTimeoutException(
     cause: Throwable? = null,
 ) : TonTransportException(message, cause)
 
-class FatalBatchException(
+open class FatalBatchException(
     message: String,
     cause: Throwable? = null,
 ) : RuntimeException(message, cause)
