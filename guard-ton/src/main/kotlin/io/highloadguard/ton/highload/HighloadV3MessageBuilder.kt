@@ -145,12 +145,14 @@ class HighloadV3MessageBuilder(
     }
 
     private fun buildTonBody(item: PayoutItem): Cell? {
-        if (!item.payloadBoc.isNullOrBlank()) {
-            val raw = Base64.getDecoder().decode(item.payloadBoc)
+        val payloadBoc = item.payloadBoc
+        if (!payloadBoc.isNullOrBlank()) {
+            val raw = Base64.getDecoder().decode(payloadBoc)
             return CellBuilder().storeBytes(raw.copyOfRange(0, minOf(raw.size, 127))).build()
         }
-        if (!item.comment.isNullOrEmpty()) {
-            return JettonTransferPayloadBuilder.buildTextCommentCell(item.comment)
+        val comment = item.comment
+        if (!comment.isNullOrEmpty()) {
+            return JettonTransferPayloadBuilder.buildTextCommentCell(comment)
         }
         return null
     }
