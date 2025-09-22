@@ -56,6 +56,16 @@ class SqliteGuardStore(
         }
     }
 
+    fun walCheckpoint(mode: String = "PASSIVE"): Triple<Int, Int, Int> = synchronized(lock) {
+        val m = mode.uppercase()
+        require(m in setOf("PASSIVE", "FULL", "RESTART", "TRUNCATE")) { "unsupported wal checkpoint mode: $mode" }
+        connection.createStatement().use { st ->
+            st.executeQuery("PRAGMA wal_checkpoint($m)").use { rs ->
+                if (rs.next()) Triple(rs.getInt(1), rs.getInt(2), rs.getInt(3)) else Triple(0, 0, 0)
+            }
+        }
+    }
+
     override fun initSchema() = synchronized(lock) {
         connection.createStatement().use { st ->
             for (sql in SqliteSchema.statements) {
