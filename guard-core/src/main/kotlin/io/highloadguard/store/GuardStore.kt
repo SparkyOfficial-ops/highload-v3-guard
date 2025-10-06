@@ -45,11 +45,6 @@ interface GuardStore : AutoCloseable {
 
     fun oldestQueuedCreatedAt(): Long?
 
-    /**
-     * Atomically grabs up to [maxBatchSize] QUEUED items, advances query_id cursor,
-     * signs the batch, stores the PACKED batch with boc_base64, and marks items IN_BATCH.
-     * Everything commits in a single DB transaction.
-     */
     fun allocateAndPackBatch(
         walletAddress: String,
         maxBatchSize: Int,

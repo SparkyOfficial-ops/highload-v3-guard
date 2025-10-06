@@ -5,9 +5,6 @@ import io.highloadguard.ton.cell.CellBuilder
 import io.highloadguard.ton.crypto.TonAddress
 import java.nio.charset.StandardCharsets
 
-/**
- * Builds TEP-74 Jetton transfer#0f8a7ea5 internal message body.
- */
 object JettonTransferPayloadBuilder {
     const val OP_JETTON_TRANSFER = 0x0f8a7ea5L
     const val OP_TEXT_COMMENT = 0x00000000L

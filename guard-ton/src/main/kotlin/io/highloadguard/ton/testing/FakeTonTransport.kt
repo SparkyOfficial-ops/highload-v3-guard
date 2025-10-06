@@ -12,10 +12,6 @@ import java.util.concurrent.LinkedBlockingQueue
 sealed interface SendFault {
     data class RateLimit(val retryAfterMs: Long = 1_000L) : SendFault
     data object TimeoutDropped : SendFault
-    /**
-     * Simulates the classic double-spend trap: node accepted the message and confirms it on-chain,
-     * but the HTTP response timed out before reaching the client.
-     */
     data class TimeoutButAcceptedOnChain(val walletAddress: String, val queryId: QueryId) : SendFault
     data object SilentDrop : SendFault
     data class ServerError(val message: String = "502 bad gateway") : SendFault
