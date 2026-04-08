@@ -53,6 +53,8 @@ class HighloadGuardEngine(
     private val tickMutex = Mutex()
     private val running = AtomicBoolean(false)
     private val backoffUntilMs = AtomicLong(0L)
+    private val consecutiveRateLimits = AtomicLong(0L)
+    private val backoffPolicy = RetryBackoffPolicy(config.minRetryBackoffMs, config.maxRetryBackoffMs)
     private val lastResendAttemptMs = ConcurrentHashMap<Long, Long>()
     private val jettonWalletCache = ConcurrentHashMap<String, String>()
 
@@ -87,6 +89,9 @@ class HighloadGuardEngine(
         val windowStart = clock.nowEpochMs() - allocator.policy.holdDurationMs
         return store.getStats(config.walletAddress, windowStart)
     }
+
+    fun healthSummary(): BatchHealthSummary =
+        BatchInspector.summarize(config.walletAddress, stats(), allocator.policy.totalSlots)
 
     suspend fun recover(): RecoveryReport = tickMutex.withLock {
         val now = clock.nowEpochMs()
@@ -354,6 +359,7 @@ class HighloadGuardEngine(
 
         try {
             transport.sendBoc(boc)
+            consecutiveRateLimits.set(0L)
             store.markBatchSent(batch.id, clock.nowEpochMs())
             lastResendAttemptMs[batch.id] = clock.nowEpochMs()
             metrics.recordBatchTransition(BatchState.SENT)
@@ -443,8 +449,9 @@ class HighloadGuardEngine(
     }
 
     private fun applyBackoff(retryAfterMs: Long) {
-        val bounded = retryAfterMs.coerceIn(config.minRetryBackoffMs, config.maxRetryBackoffMs)
-        backoffUntilMs.set(clock.nowEpochMs() + bounded)
+        val attempt = consecutiveRateLimits.incrementAndGet().toInt()
+        val delayMs = backoffPolicy.delayForAttempt(attempt, serverHintMs = retryAfterMs)
+        backoffUntilMs.set(clock.nowEpochMs() + delayMs)
     }
 
     private fun refreshMetrics() {
