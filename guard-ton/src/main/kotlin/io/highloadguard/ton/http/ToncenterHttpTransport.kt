@@ -32,7 +32,15 @@ data class ToncenterConfig(
     val connectTimeoutMs: Long = 5_000L,
     val requestTimeoutMs: Long = 10_000L,
     val defaultRateLimitRetryMs: Long = 3_000L,
-)
+    val userAgent: String = "highload-v3-guard/0.3",
+) {
+    init {
+        require(baseUrl.isNotBlank()) { "baseUrl must not be blank" }
+        require(connectTimeoutMs > 0L) { "connectTimeoutMs must be > 0" }
+        require(requestTimeoutMs > 0L) { "requestTimeoutMs must be > 0" }
+        require(defaultRateLimitRetryMs > 0L) { "defaultRateLimitRetryMs must be > 0" }
+    }
+}
 
 class ToncenterHttpTransport(
     private val config: ToncenterConfig,
@@ -211,6 +219,7 @@ class ToncenterHttpTransport(
             .timeout(Duration.ofMillis(config.requestTimeoutMs))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
+            .header("User-Agent", config.userAgent)
             .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
         config.apiKey?.takeIf { it.isNotBlank() }?.let { builder.header("X-API-Key", it) }
         return execute(builder.build())
@@ -220,6 +229,7 @@ class ToncenterHttpTransport(
         val builder = HttpRequest.newBuilder(URI.create(url))
             .timeout(Duration.ofMillis(config.requestTimeoutMs))
             .header("Accept", "application/json")
+            .header("User-Agent", config.userAgent)
             .GET()
         config.apiKey?.takeIf { it.isNotBlank() }?.let { builder.header("X-API-Key", it) }
         return execute(builder.build())
