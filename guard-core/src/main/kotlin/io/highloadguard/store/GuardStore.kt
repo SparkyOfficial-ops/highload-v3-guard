@@ -5,6 +5,7 @@ import io.highloadguard.model.BatchState
 import io.highloadguard.model.PayoutBatch
 import io.highloadguard.model.PayoutItem
 import io.highloadguard.model.PayoutRequest
+import io.highloadguard.model.PayoutStatus
 import io.highloadguard.model.QueryId
 import io.highloadguard.model.QueryIdCursor
 import io.highloadguard.ton.SignedBatchMessage
@@ -38,6 +39,8 @@ interface GuardStore : AutoCloseable {
     fun findItemByIdempotencyKey(idempotencyKey: String): PayoutItem?
 
     fun listItemsByBatch(batchId: Long): List<PayoutItem>
+
+    fun listItemsByStatus(status: PayoutStatus, limit: Int = 50): List<PayoutItem>
 
     fun listQueuedItems(limit: Int): List<PayoutItem>
 

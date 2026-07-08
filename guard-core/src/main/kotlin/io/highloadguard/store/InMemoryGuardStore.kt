@@ -56,6 +56,10 @@ class InMemoryGuardStore : GuardStore {
         itemsById.values.filter { it.batchId == batchId }.sortedBy { it.id }
     }
 
+    override fun listItemsByStatus(status: PayoutStatus, limit: Int): List<PayoutItem> = synchronized(lock) {
+        itemsById.values.filter { it.status == status }.sortedByDescending { it.id }.take(limit)
+    }
+
     override fun listQueuedItems(limit: Int): List<PayoutItem> = synchronized(lock) {
         itemsById.values.filter { it.status == PayoutStatus.QUEUED }.sortedBy { it.id }.take(limit)
     }
