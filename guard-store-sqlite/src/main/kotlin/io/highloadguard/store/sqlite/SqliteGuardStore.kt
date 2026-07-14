@@ -127,6 +127,20 @@ class SqliteGuardStore(
         listItemsByBatchInternal(connection, batchId)
     }
 
+    override fun listItemsByStatus(status: PayoutStatus, limit: Int): List<PayoutItem> = synchronized(lock) {
+        connection.prepareStatement(
+            "SELECT * FROM payout_items WHERE status = ? ORDER BY id DESC LIMIT ?"
+        ).use { ps ->
+            ps.setString(1, status.name)
+            ps.setInt(2, limit)
+            ps.executeQuery().use { rs ->
+                val list = mutableListOf<PayoutItem>()
+                while (rs.next()) list.add(mapItem(rs))
+                list
+            }
+        }
+    }
+
     override fun listQueuedItems(limit: Int): List<PayoutItem> = synchronized(lock) {
         listQueuedInternal(connection, limit)
     }
@@ -497,6 +511,10 @@ class SqliteGuardStore(
 
     override fun close() = synchronized(lock) {
         if (!connection.isClosed) {
+            try {
+                connection.createStatement().use { it.execute("PRAGMA wal_checkpoint(PASSIVE)") }
+            } catch (_: Throwable) {
+            }
             connection.close()
         }
     }
