@@ -107,6 +107,16 @@ class PostgresGuardStore(
         listItemsByBatchInternal(conn, batchId)
     }
 
+    override fun listItemsByStatus(status: PayoutStatus, limit: Int): List<PayoutItem> = withConn { conn ->
+        conn.prepareStatement(
+            "SELECT * FROM payout_items WHERE status = ? ORDER BY id DESC LIMIT ?"
+        ).use { ps ->
+            ps.setString(1, status.name)
+            ps.setInt(2, limit)
+            ps.executeQuery().use { rs -> collectItems(rs) }
+        }
+    }
+
     override fun listQueuedItems(limit: Int): List<PayoutItem> = withConn { conn ->
         conn.prepareStatement(
             "SELECT * FROM payout_items WHERE status = ? ORDER BY id ASC LIMIT ?"
