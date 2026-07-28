@@ -9,6 +9,7 @@ import io.highloadguard.metrics.micrometer.PrometheusMetricsServer
 import io.highloadguard.model.Asset
 import io.highloadguard.model.BatchState
 import io.highloadguard.model.PayoutRequest
+import io.highloadguard.model.PayoutStatus
 import io.highloadguard.store.GuardStore
 import io.highloadguard.store.pg.PostgresConfig
 import io.highloadguard.store.pg.PostgresGuardStore
@@ -43,6 +44,7 @@ class GuardCli(
             when (parsed.command) {
                 "status" -> runStatus(parsed)
                 "list-batches" -> runListBatches(parsed)
+                "list-items" -> runListItems(parsed)
                 "inspect-batch" -> runInspectBatch(parsed)
                 "enqueue" -> runEnqueue(parsed)
                 "drain" -> runDrain(parsed)
@@ -73,6 +75,13 @@ class GuardCli(
             store.initSchema()
             val windowStart = System.currentTimeMillis() - (timeoutSec + marginSec) * 1000L
             val stats = store.getStats(wallet, windowStart)
+            if (cli.hasFlag("json")) {
+                val cursorJson = stats.cursor?.let { """{"shift":${it.lastShift},"bit":${it.lastBit}}""" } ?: "null"
+                out.println(
+                    """{"wallet":"$wallet","queued":${stats.queuedItems},"in_batch":${stats.inBatchItems},"sent":${stats.sentItems},"confirmed":${stats.confirmedItems},"failed":${stats.failedItems},"occupied_slots":${stats.occupiedSlotsInWindow},"cursor":$cursorJson}"""
+                )
+                return 0
+            }
             out.println("wallet: $wallet")
             out.println(
                 "items: queued=${stats.queuedItems} in_batch=${stats.inBatchItems} " +
@@ -113,6 +122,26 @@ class GuardCli(
         return 0
     }
 
+    private fun runListItems(cli: ParsedCli): Int {
+        val status = PayoutStatus.valueOf(cli.opt("status", default = "QUEUED")!!.uppercase())
+        val limit = cli.opt("limit", default = "25")!!.toInt()
+        openStore(cli).use { store ->
+            store.initSchema()
+            val items = store.listItemsByStatus(status, limit)
+            if (items.isEmpty()) {
+                out.println("no items with status=$status")
+                return 0
+            }
+            for (item in items) {
+                out.println(
+                    "#${item.id} key=${item.idempotencyKey} batch=${item.batchId ?: "-"} " +
+                        "${item.asset.typeName} amount=${item.amountNano} to=${item.destination} status=${item.status}"
+                )
+            }
+        }
+        return 0
+    }
+
     private fun runInspectBatch(cli: ParsedCli): Int {
         val batchId = cli.positionals.firstOrNull()?.toLongOrNull()
             ?: error("inspect-batch requires <batchId>")
@@ -130,6 +159,9 @@ class GuardCli(
             out.println("  retry_count:  ${batch.retryCount}")
             out.println("  last_error:   ${batch.lastError ?: "-"}")
             out.println("  boc_len:      ${batch.bocBase64?.length ?: 0}")
+            if (cli.hasFlag("raw-boc") && !batch.bocBase64.isNullOrBlank()) {
+                out.println("  boc_base64:   ${batch.bocBase64}")
+            }
             if (cli.hasFlag("check-onchain")) {
                 val transport = buildTransport(cli)
                 val processed = runBlocking { transport.isQueryProcessed(batch.walletAddress, batch.queryId) }
