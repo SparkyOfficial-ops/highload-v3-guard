@@ -58,9 +58,18 @@ class GuardCliTest {
         assertEquals(0, c3, out3)
         assertTrue(out3.contains("#1 state=PACKED"))
 
-        val (c4, out4) = runCli("inspect-batch", "1", "--db", db.toString())
+        val (c4, out4) = runCli("inspect-batch", "1", "--db", db.toString(), "--raw-boc")
         assertEquals(0, c4, out4)
         assertTrue(out4.contains("cli-order-1"))
         assertTrue(out4.contains("cli-order-2"))
+        assertTrue(out4.contains("boc_base64:   te6ccg=="))
+
+        val (c5, out5) = runCli("status", "--db", db.toString(), "--wallet", wallet, "--json")
+        assertEquals(0, c5, out5)
+        assertTrue(out5.contains("\"in_batch\":2"))
+
+        val (c6, out6) = runCli("list-items", "--db", db.toString(), "--status", "IN_BATCH")
+        assertEquals(0, c6, out6)
+        assertTrue(out6.contains("cli-order-1"))
     }
 }
