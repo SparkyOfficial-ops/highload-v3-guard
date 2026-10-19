@@ -27,4 +27,18 @@ class MicrometerGuardMetricsTest {
         assertTrue(scrape.contains("highload_confirm_latency_ms"))
         assertTrue(scrape.contains("highload_query_id_utilization"))
     }
+
+    @Test
+    fun `clamps utilization bounds, attaches wallet tag, and ignores negative latency`() {
+        val registry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT)
+        val metrics = MicrometerGuardMetrics(registry, walletTag = "EQWallet001")
+
+        metrics.updateQueryIdUtilization(142.0)
+        metrics.recordConfirmLatencyMs(-50L)
+
+        val scrape = registry.scrape()
+        assertTrue(scrape.contains("wallet=\"EQWallet001\""))
+        assertTrue(scrape.contains("highload_query_id_utilization{wallet=\"EQWallet001\"} 100.0"))
+        assertTrue(scrape.contains("highload_confirm_latency_ms_seconds_count{wallet=\"EQWallet001\"} 0"))
+    }
 }
