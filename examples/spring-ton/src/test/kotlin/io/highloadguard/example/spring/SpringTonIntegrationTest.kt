@@ -58,11 +58,17 @@ class SpringTonIntegrationTest {
             val p1Dup = svc.sendTon("spring-tx-1", dest, 1_000_000_000L, "salary")
             assertEquals(p1.id, p1Dup.id)
 
+            val master = TonAddress.parse("0:" + "66".repeat(32)).toUserFriendly()
+            val senderJw = TonAddress.parse("0:" + "77".repeat(32)).toUserFriendly()
+            fakeTransport.registerJettonWallet(wallet, master, senderJw)
+            svc.sendJetton("spring-usdt-1", dest, master, 15_000_000L, "bonus")
+
             engine.tick(forceFlush = true)
             fakeTransport.confirmOnChain(wallet, io.highloadguard.model.QueryId(0, 0))
             engine.tick()
 
             assertEquals(PayoutStatus.CONFIRMED, svc.status("spring-tx-1")!!.status)
+            assertEquals(PayoutStatus.CONFIRMED, svc.status("spring-usdt-1")!!.status)
         } finally {
             ctx.close()
         }
