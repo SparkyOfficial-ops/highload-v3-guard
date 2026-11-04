@@ -23,6 +23,8 @@ class PostgresSchemaTest {
         assertTrue(ddl.contains("payout_items"))
         assertTrue(ddl.contains("payout_batches"))
         assertTrue(ddl.contains("query_id_cursor"))
+        assertTrue(ddl.contains("payout_batches_archive"))
+        assertTrue(ddl.contains("idx_pg_payout_items_status"))
         assertTrue(ddl.contains("UNIQUE (wallet_address, query_shift, query_bit)"))
     }
 }
