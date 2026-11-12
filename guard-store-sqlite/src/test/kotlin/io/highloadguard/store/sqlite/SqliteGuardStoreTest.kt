@@ -133,4 +133,21 @@ class SqliteGuardStoreTest {
             assertNotNull(store.getCursor("EQWallet"))
         }
     }
+
+    @Test
+    fun `filters items by status and recent batches by state`() {
+        newStore().use { store ->
+            store.enqueue(PayoutRequest("f1", "EQ1", 10L, Asset.Ton), 100L)
+            store.enqueue(PayoutRequest("f2", "EQ2", 20L, Asset.Ton), 101L)
+            val b = store.allocateAndPackBatch("EQW", 1, 500L, DefaultQueryIdAllocator(), 200L) { q, vu, _ ->
+                SignedBatchMessage(q, vu, "boc", "h")
+            }!!
+            store.markBatchSent(b.batch.id, 250L)
+
+            assertEquals(1, store.listItemsByStatus(PayoutStatus.QUEUED).size)
+            assertEquals(1, store.listItemsByStatus(PayoutStatus.SENT).size)
+            assertEquals(1, store.listRecentBatches(limit = 10, state = BatchState.SENT).size)
+            assertEquals(0, store.listRecentBatches(limit = 10, state = BatchState.EXPIRED).size)
+        }
+    }
 }
