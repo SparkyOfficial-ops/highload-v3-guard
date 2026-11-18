@@ -27,4 +27,10 @@ class QueryIdTest {
         assertEquals(QueryId(1, 0), QueryId(0, QueryId.MAX_BIT_NUMBER).next())
         assertEquals(QueryId(0, 0), QueryId(QueryId.MAX_SHIFT, QueryId.MAX_BIT_NUMBER).next())
     }
+
+    @Test
+    fun `orders by raw value and exposes exact total slot count`() {
+        assertEquals(8192L * 1023L, QueryId.TOTAL_SLOTS)
+        assertEquals(-1, QueryId(0, 10).compareTo(QueryId(1, 0)))
+    }
 }
