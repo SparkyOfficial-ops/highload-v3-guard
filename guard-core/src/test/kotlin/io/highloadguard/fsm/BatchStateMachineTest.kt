@@ -38,4 +38,12 @@ class BatchStateMachineTest {
         assertTrue(BatchStateMachine.isRepackForbidden(BatchState.CONFIRMED))
         assertFalse(BatchStateMachine.isRepackForbidden(BatchState.PENDING))
     }
+
+    @Test
+    fun `marks only CONFIRMED and FAILED as terminal`() {
+        assertTrue(BatchStateMachine.isTerminal(BatchState.CONFIRMED))
+        assertTrue(BatchStateMachine.isTerminal(BatchState.FAILED))
+        assertFalse(BatchStateMachine.isTerminal(BatchState.EXPIRED))
+        assertFalse(BatchStateMachine.isTerminal(BatchState.SENT))
+    }
 }
