@@ -6,6 +6,7 @@ import io.highloadguard.model.PayoutItem
 import io.highloadguard.model.PayoutStatus
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -42,5 +43,15 @@ class AdaptiveBatcherTest {
 
         val expected = 20_000_000L + (1_000_000_000L + 5_000_000L) + (50_000_000L + 5_000_000L)
         assertEquals(expected, batcher.estimateRequiredTonNano(items))
+    }
+
+    @Test
+    fun `supports force flush and validates batch size bounds`() {
+        val batcher = AdaptiveBatcher(maxBatchSize = 250, flushIntervalMs = 5_000L)
+        val forced = batcher.evaluate(queuedCount = 1, oldestItemCreatedAtMs = 9_999L, nowEpochMs = 10_000L, force = true)
+        assertTrue(forced.shouldFlush)
+        assertEquals(FlushReason.FORCE_FLUSH, forced.reason)
+
+        assertThrows(IllegalArgumentException::class.java) { AdaptiveBatcher(maxBatchSize = 255, flushIntervalMs = 1_000L) }
     }
 }
