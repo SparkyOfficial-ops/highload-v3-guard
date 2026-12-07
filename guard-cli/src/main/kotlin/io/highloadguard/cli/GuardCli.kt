@@ -349,9 +349,10 @@ class GuardCli(
             """
             highload-v3-guard cli
             commands:
-              status
+              status [--json]
               list-batches [--state STATE] [--limit N]
-              inspect-batch <id> [--check-onchain]
+              list-items [--status STATUS] [--limit N]
+              inspect-batch <id> [--check-onchain] [--raw-boc]
               enqueue --key KEY --to ADDR --amount NANO [--jetton MASTER] [--comment TEXT]
               drain [--timeout-sec N]
               requeue-expired <id>
