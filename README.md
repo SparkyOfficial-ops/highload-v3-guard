@@ -9,7 +9,7 @@ JVM library / small daemon for TON & Jetton mass payouts through Highload Wallet
 - `guard-store-pg` — Postgres store (HikariCP + advisory locks)
 - `guard-ton` — Highload v3 BOC builder (TON + TEP-74 jettons), Toncenter v2/v3 HTTP client, `FakeTonTransport`
 - `guard-metrics` — Micrometer / Prometheus meters
-- `guard-cli` — status / inspect / drain / daemon entrypoint
+- `guard-cli` — `status`, `list-batches`, `list-items`, `inspect-batch`, `drain`, `daemon`
 - `examples/spring-ton` — spring wiring sketch
 
 ### rough usage
