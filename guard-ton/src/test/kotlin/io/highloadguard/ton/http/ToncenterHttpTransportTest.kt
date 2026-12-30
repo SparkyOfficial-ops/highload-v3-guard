@@ -31,7 +31,7 @@ class ToncenterHttpTransportTest {
     }
 
     @Test
-    fun `handles Toncenter v2 sendBoc, is_processed, balance, and 429 Retry-After`() = runTest {
+    fun `handles Toncenter v2 sendBoc, processed get-method, balance, and 429 Retry-After`() = runTest {
         val sendAttempts = AtomicInteger(0)
         server.createContext("/sendBoc") { ex ->
             val attempt = sendAttempts.incrementAndGet()
@@ -48,6 +48,8 @@ class ToncenterHttpTransportTest {
         }
         server.createContext("/runGetMethod") { ex ->
             val req = ex.requestBody.bufferedReader().readText()
+            assertTrue(req.contains("\"method\":\"processed?\""), "expected processed? method, got: $req")
+            assertTrue(req.contains("[\"num\",\"-1\"]"), "expected need_clean=-1 arg, got: $req")
             val num = if (req.contains("\"42\"")) "-0x1" else "0x0"
             val body = """{"ok":true,"result":{"exit_code":0,"stack":[["num","$num"]]}}""".toByteArray()
             ex.sendResponseHeaders(200, body.size.toLong())
@@ -74,14 +76,22 @@ class ToncenterHttpTransportTest {
     }
 
     @Test
-    fun `handles Toncenter v3 message and runGetMethod`() = runTest {
+    fun `handles Toncenter v3 message, runGetMethod, and null uninit balance`() = runTest {
         server.createContext("/message") { ex ->
             val body = """{"message_hash":"abc"}""".toByteArray()
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
         }
         server.createContext("/runGetMethod") { ex ->
+            val req = ex.requestBody.bufferedReader().readText()
+            assertTrue(req.contains("\"method\":\"processed?\""), "expected processed? method, got: $req")
+            assertTrue(req.contains("{\"type\":\"num\",\"value\":\"-1\"}"), "expected need_clean=-1 arg, got: $req")
             val body = """{"exit_code":0,"stack":[{"type":"num","value":"-1"}]}""".toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/account") { ex ->
+            val body = """{"balance":null,"status":"uninit"}""".toByteArray()
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
         }
@@ -90,5 +100,6 @@ class ToncenterHttpTransportTest {
         val transport = ToncenterHttpTransport(ToncenterConfig(baseUrl = baseUrl, apiVersion = TonApiVersion.V3))
         transport.sendBoc("te6ccg==")
         assertTrue(transport.isQueryProcessed("EQTest", QueryId(0, 7)))
+        assertEquals(0L, transport.getWalletBalanceNano("EQTest"))
     }
 }

@@ -16,7 +16,7 @@ data class HighloadV3Config(
     }
 
     companion object {
-        const val DEFAULT_SUBWALLET_ID = 698983191L
+        const val DEFAULT_SUBWALLET_ID = 0x10adL
         const val SEND_MODE_PAY_FEES_SEPARATELY = 1
         const val SEND_MODE_IGNORE_ERRORS = 2
     }

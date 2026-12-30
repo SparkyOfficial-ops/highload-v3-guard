@@ -41,4 +41,35 @@ class CellAndBocTest {
         val badBoc = java.util.Base64.getEncoder().encodeToString(bytes)
         assertFalse(BocSerializer.verifyBocBase64(badBoc))
     }
+
+    @Test
+    fun `deserializes multi-cell BOC with refs, non-aligned bits, index, and crc32`() {
+        val addr = TonAddress.parse("0:" + "ab".repeat(32))
+        val leaf = CellBuilder().storeUInt(0xDEADBEEFL, 32).storeBit(true).build()
+        val mid = CellBuilder().storeUInt(7L, 5).storeRef(leaf).build()
+        val root = CellBuilder()
+            .storeAddress(addr)
+            .storeCoins(987_654_321L)
+            .storeRef(mid)
+            .storeRef(leaf) // DAG shared ref
+            .build()
+
+        for (hasCrc in listOf(false, true)) {
+            for (hasIdx in listOf(false, true)) {
+                val bytes = BocSerializer.toBoc(root, hasCrc32 = hasCrc, hasIndex = hasIdx)
+                val parsed = BocDeserializer.fromBoc(bytes)
+                assertEquals(root.hashHex(), parsed.hashHex())
+                assertEquals(root.bitLength, parsed.bitLength)
+                assertEquals(2, parsed.refs.size)
+
+                val slice = CellSlice(parsed)
+                assertEquals(addr, slice.loadAddress())
+                assertEquals(BigInteger.valueOf(987_654_321L), slice.loadCoins())
+                val parsedMid = slice.loadRef()
+                val parsedLeaf = slice.loadRef()
+                assertEquals(leaf.hashHex(), parsedLeaf.hashHex())
+                assertEquals(leaf.hashHex(), parsedMid.refs[0].hashHex())
+            }
+        }
+    }
 }

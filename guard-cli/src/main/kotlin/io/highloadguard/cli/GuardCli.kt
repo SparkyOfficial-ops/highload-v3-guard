@@ -325,9 +325,15 @@ class GuardCli(
             expiredBatchPolicy = expiredPolicy,
         )
 
+        val subwalletRaw = cli.opt("subwallet-id", "HIGHLOAD_SUBWALLET_ID", HighloadV3Config.DEFAULT_SUBWALLET_ID.toString())!!
+        val subwalletId = parseSubwalletId(subwalletRaw)
+
         val builder = HighloadV3MessageBuilder(
             keyPair = keyPair,
-            config = HighloadV3Config(timeoutSeconds = config.contractTimeoutSeconds),
+            config = HighloadV3Config(
+                subwalletId = subwalletId,
+                timeoutSeconds = config.contractTimeoutSeconds,
+            ),
         )
         val engine = HighloadGuardEngine(
             config = config,
@@ -343,6 +349,15 @@ class GuardCli(
     private fun requireWallet(cli: ParsedCli): String =
         cli.opt("wallet", "HIGHLOAD_WALLET_ADDRESS")
             ?: error("--wallet or HIGHLOAD_WALLET_ADDRESS is required")
+
+    private fun parseSubwalletId(raw: String): Long {
+        val trimmed = raw.trim()
+        return if (trimmed.startsWith("0x", ignoreCase = true)) {
+            trimmed.substring(2).toLong(16)
+        } else {
+            trimmed.toLong()
+        }
+    }
 
     private fun printUsage() {
         out.println(

@@ -55,9 +55,10 @@ class ToncenterErrorHandlingTest {
     }
 
     @Test
-    fun `resolves jetton wallet address from BOC slice returned by get_wallet_address`() {
+    fun `resolves jetton wallet address from BOC slice with index returned by get_wallet_address`() {
         val expectedJw = TonAddress.parse("0:" + "ef".repeat(32))
-        val jwBoc = BocSerializer.toBocBase64(CellBuilder().storeAddress(expectedJw).build(), hasCrc32 = true)
+        val jwBocBytes = BocSerializer.toBoc(CellBuilder().storeAddress(expectedJw).build(), hasCrc32 = true, hasIndex = true)
+        val jwBoc = java.util.Base64.getEncoder().encodeToString(jwBocBytes)
 
         server.createContext("/runGetMethod") { ex ->
             val body = """{"ok":true,"result":{"exit_code":0,"stack":[["cell",{"bytes":"$jwBoc"}]]}}""".toByteArray()
@@ -71,5 +72,42 @@ class ToncenterErrorHandlingTest {
         val transport = ToncenterHttpTransport(ToncenterConfig(baseUrl = baseUrl, apiVersion = TonApiVersion.V2))
         val resolved = runBlocking { transport.resolveJettonWalletAddress(owner, master) }
         assertEquals(expectedJw.toUserFriendly(bounceable = true), resolved)
+    }
+
+    @Test
+    fun `rejects non-zero exit_code, addr_none, and malformed JSON as TonTransportException`() {
+        val emptyAddrBoc = BocSerializer.toBocBase64(CellBuilder().storeAddressNone().build(), hasCrc32 = true)
+        val responses = java.util.concurrent.ConcurrentLinkedQueue(
+            listOf(
+                """{"ok":false,"error":"contract not found"}""",
+                """{"ok":true,"result":{"exit_code":11,"stack":[]}}""",
+                """{"ok":true,"result":{"exit_code":0,"stack":[["cell",{"bytes":"$emptyAddrBoc"}]]}}""",
+                """not-valid-json{{{""",
+            )
+        )
+        server.createContext("/runGetMethod") { ex ->
+            val body = responses.poll().toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.createContext("/getAddressBalance") { ex ->
+            val body = """{"ok":true,"result":"not-a-number"}""".toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
+        server.start()
+
+        val owner = TonAddress.parse("0:" + "01".repeat(32)).toUserFriendly()
+        val master = TonAddress.parse("0:" + "02".repeat(32)).toUserFriendly()
+        val transport = ToncenterHttpTransport(ToncenterConfig(baseUrl = baseUrl, apiVersion = TonApiVersion.V2))
+
+        repeat(4) {
+            assertThrows(TonTransportException::class.java) {
+                runBlocking { transport.resolveJettonWalletAddress(owner, master) }
+            }
+        }
+        assertThrows(TonTransportException::class.java) {
+            runBlocking { transport.getWalletBalanceNano(owner) }
+        }
     }
 }

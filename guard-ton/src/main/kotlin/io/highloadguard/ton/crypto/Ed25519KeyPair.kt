@@ -13,6 +13,12 @@ class Ed25519KeyPair(
     private val privateKey: PrivateKey,
     val publicKey: PublicKey,
 ) {
+    fun seedBytes(): ByteArray {
+        val encoded = privateKey.encoded
+        // PKCS#8 Ed25519 PrivateKeyInfo ends with the 32 raw seed bytes
+        return encoded.copyOfRange(encoded.size - 32, encoded.size)
+    }
+
     fun publicKeyBytes(): ByteArray {
         val encoded = publicKey.encoded
         // X.509 Ed25519 SubjectPublicKeyInfo ends with the 32 raw public key bytes
@@ -55,8 +61,15 @@ class Ed25519KeyPair(
             val kf = KeyFactory.getInstance("Ed25519")
             val priv = kf.generatePrivate(PKCS8EncodedKeySpec(PKCS8_PREFIX + seed32))
             val pub = kf.generatePublic(X509EncodedKeySpec(X509_PREFIX + public32))
-            return Ed25519KeyPair(priv, pub)
+            val pair = Ed25519KeyPair(priv, pub)
+            val probe = KEY_CHECK_PROBE
+            require(pair.verify(probe, pair.sign(probe))) {
+                "Ed25519 private seed and public key do not match"
+            }
+            return pair
         }
+
+        private val KEY_CHECK_PROBE = "highload-v3-guard-ed25519-check".toByteArray()
 
         fun fromHex(seedHex: String, publicHex: String): Ed25519KeyPair =
             fromRawSeedAndPublic(decodeHex(seedHex), decodeHex(publicHex))

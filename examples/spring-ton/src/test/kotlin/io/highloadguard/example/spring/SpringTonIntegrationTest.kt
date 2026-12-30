@@ -29,7 +29,7 @@ class SpringTonIntegrationTest {
         val kp = Ed25519KeyPair.generate()
         val wallet = TonAddress.parse("0:" + "44".repeat(32)).toUserFriendly()
         val dest = TonAddress.parse("0:" + "55".repeat(32)).toUserFriendly()
-        val seedHex = "01".repeat(32)
+        val seedHex = kp.seedBytes().joinToString("") { "%02x".format(it) }
         val pubHex = kp.publicKeyBytes().joinToString("") { "%02x".format(it) }
         val dbFile = tempDir.resolve("spring-guard.db").toString()
         val fakeTransport = FakeTonTransport()

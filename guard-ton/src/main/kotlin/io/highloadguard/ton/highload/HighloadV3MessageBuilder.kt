@@ -5,12 +5,12 @@ import io.highloadguard.model.PayoutItem
 import io.highloadguard.model.QueryId
 import io.highloadguard.ton.BatchMessageBuilder
 import io.highloadguard.ton.SignedBatchMessage
+import io.highloadguard.ton.cell.BocDeserializer
 import io.highloadguard.ton.cell.BocSerializer
 import io.highloadguard.ton.cell.Cell
 import io.highloadguard.ton.cell.CellBuilder
 import io.highloadguard.ton.crypto.Ed25519KeyPair
 import io.highloadguard.ton.crypto.TonAddress
-import java.util.Base64
 
 class HighloadV3MessageBuilder(
     private val keyPair: Ed25519KeyPair,
@@ -147,8 +147,7 @@ class HighloadV3MessageBuilder(
     private fun buildTonBody(item: PayoutItem): Cell? {
         val payloadBoc = item.payloadBoc
         if (!payloadBoc.isNullOrBlank()) {
-            val raw = Base64.getDecoder().decode(payloadBoc)
-            return CellBuilder().storeBytes(raw.copyOfRange(0, minOf(raw.size, 127))).build()
+            return BocDeserializer.fromBocBase64(payloadBoc)
         }
         val comment = item.comment
         if (!comment.isNullOrEmpty()) {

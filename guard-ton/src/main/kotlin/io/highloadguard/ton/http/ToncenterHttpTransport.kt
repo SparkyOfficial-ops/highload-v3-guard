@@ -5,8 +5,10 @@ import io.highloadguard.ton.RateLimitException
 import io.highloadguard.ton.TonNetworkTimeoutException
 import io.highloadguard.ton.TonTransport
 import io.highloadguard.ton.TonTransportException
+import io.highloadguard.ton.cell.BocDeserializer
 import io.highloadguard.ton.cell.BocSerializer
 import io.highloadguard.ton.cell.CellBuilder
+import io.highloadguard.ton.cell.CellSlice
 import io.highloadguard.ton.crypto.TonAddress
 import kotlinx.coroutines.future.await
 import java.math.BigInteger
@@ -58,8 +60,8 @@ class ToncenterHttpTransport(
         }
         val resp = postJson(url, body)
         if (config.apiVersion == TonApiVersion.V2) {
-            val obj = MinimalJson.asObject(MinimalJson.parse(resp))
-            if (obj?.get("ok") == false) {
+            val obj = parseJsonObject(resp, "sendBoc")
+            if (obj["ok"] == false) {
                 throw TonTransportException("Toncenter v2 sendBoc rejected: ${obj["error"]}")
             }
         }
@@ -68,38 +70,17 @@ class ToncenterHttpTransport(
     override suspend fun isQueryProcessed(walletAddress: String, queryId: QueryId): Boolean {
         val body = when (config.apiVersion) {
             TonApiVersion.V2 -> {
-                """{"address":${MinimalJson.escape(walletAddress)},"method":"is_processed","stack":[["num","${queryId.rawValue}"]]}"""
+                """{"address":${MinimalJson.escape(walletAddress)},"method":"processed?","stack":[["num","${queryId.rawValue}"],["num","-1"]]}"""
             }
             TonApiVersion.V3 -> {
-                """{"address":${MinimalJson.escape(walletAddress)},"method":"is_processed","stack":[{"type":"num","value":"${queryId.rawValue}"}]}"""
+                """{"address":${MinimalJson.escape(walletAddress)},"method":"processed?","stack":[{"type":"num","value":"${queryId.rawValue}"},{"type":"num","value":"-1"}]}"""
             }
         }
         val resp = postJson("$base/runGetMethod", body)
-        val root = MinimalJson.asObject(MinimalJson.parse(resp))
-            ?: throw TonTransportException("Malformed runGetMethod response")
+        val root = parseJsonObject(resp, "runGetMethod(processed?)")
+        val stack = extractRunGetMethodStack(root, "processed?")
 
-        val stack = when (config.apiVersion) {
-            TonApiVersion.V2 -> {
-                if (root["ok"] == false) {
-                    throw TonTransportException("Toncenter v2 runGetMethod failed: ${root["error"]}")
-                }
-                val result = MinimalJson.asObject(root["result"])
-                val exitCode = (result?.get("exit_code") as? Number)?.toInt() ?: -1
-                if (exitCode != 0) {
-                    throw TonTransportException("is_processed returned exit_code=$exitCode")
-                }
-                MinimalJson.asArray(result?.get("stack"))
-            }
-            TonApiVersion.V3 -> {
-                val exitCode = (root["exit_code"] as? Number)?.toInt() ?: -1
-                if (exitCode != 0) {
-                    throw TonTransportException("is_processed returned exit_code=$exitCode")
-                }
-                MinimalJson.asArray(root["stack"])
-            }
-        } ?: throw TonTransportException("Missing stack in runGetMethod response")
-
-        if (stack.isEmpty()) throw TonTransportException("Empty stack from is_processed")
+        if (stack.isEmpty()) throw TonTransportException("Empty stack from processed?")
         val topNum = extractStackNum(stack[0])
         return topNum != BigInteger.ZERO
     }
@@ -109,18 +90,23 @@ class ToncenterHttpTransport(
         return when (config.apiVersion) {
             TonApiVersion.V2 -> {
                 val resp = getJson("$base/getAddressBalance?address=$encodedAddr")
-                val root = MinimalJson.asObject(MinimalJson.parse(resp))
-                    ?: throw TonTransportException("Malformed getAddressBalance response")
+                val root = parseJsonObject(resp, "getAddressBalance")
                 if (root["ok"] == false) {
                     throw TonTransportException("getAddressBalance failed: ${root["error"]}")
                 }
-                root["result"].toString().toLong()
+                val raw = root["result"]?.toString()?.trim()
+                    ?: throw TonTransportException("Missing result in getAddressBalance response")
+                raw.toLongOrNull()
+                    ?: throw TonTransportException("Invalid balance in getAddressBalance response: $raw")
             }
             TonApiVersion.V3 -> {
                 val resp = getJson("$base/account?address=$encodedAddr")
-                val root = MinimalJson.asObject(MinimalJson.parse(resp))
-                    ?: throw TonTransportException("Malformed v3 account response")
-                root["balance"].toString().toLong()
+                val root = parseJsonObject(resp, "v3 account")
+                val rawBalance = root["balance"] ?: return 0L
+                val raw = rawBalance.toString().trim()
+                if (raw.isEmpty() || raw.equals("null", ignoreCase = true)) return 0L
+                raw.toLongOrNull()
+                    ?: throw TonTransportException("Invalid balance in v3 account response: $raw")
             }
         }
     }
@@ -138,49 +124,62 @@ class ToncenterHttpTransport(
             }
         }
         val resp = postJson("$base/runGetMethod", body)
-        val root = MinimalJson.asObject(MinimalJson.parse(resp))
-            ?: throw TonTransportException("Malformed get_wallet_address response")
-
-        val stack = when (config.apiVersion) {
-            TonApiVersion.V2 -> MinimalJson.asArray(MinimalJson.asObject(root["result"])?.get("stack"))
-            TonApiVersion.V3 -> MinimalJson.asArray(root["stack"])
-        } ?: throw TonTransportException("Missing stack in get_wallet_address response")
+        val root = parseJsonObject(resp, "runGetMethod(get_wallet_address)")
+        val stack = extractRunGetMethodStack(root, "get_wallet_address")
 
         val first = stack.firstOrNull() ?: throw TonTransportException("Empty stack in get_wallet_address")
         val rawSlice = extractStackString(first)
             ?: throw TonTransportException("Cannot extract address from get_wallet_address stack: $first")
-        // some API proxies return user-friendly address directly; otherwise caller can supply custom resolver
+        // some API proxies return user-friendly address directly; otherwise decode BOC slice
         if (TonAddress.isValid(rawSlice)) return rawSlice
         return decodeAddressFromBocSlice(rawSlice)
     }
 
+    private fun parseJsonObject(resp: String, context: String): Map<String, Any?> {
+        val parsed = try {
+            MinimalJson.parse(resp)
+        } catch (e: Exception) {
+            throw TonTransportException("Malformed JSON in $context response: ${e.message}", e)
+        }
+        return MinimalJson.asObject(parsed)
+            ?: throw TonTransportException("Expected JSON object in $context response")
+    }
+
+    private fun extractRunGetMethodStack(root: Map<String, Any?>, methodName: String): List<Any?> {
+        return when (config.apiVersion) {
+            TonApiVersion.V2 -> {
+                if (root["ok"] == false) {
+                    throw TonTransportException("Toncenter v2 runGetMethod($methodName) failed: ${root["error"]}")
+                }
+                val result = MinimalJson.asObject(root["result"])
+                    ?: throw TonTransportException("Missing result in runGetMethod($methodName) response")
+                val exitCode = (result["exit_code"] as? Number)?.toInt() ?: -1
+                if (exitCode != 0) {
+                    throw TonTransportException("$methodName returned exit_code=$exitCode")
+                }
+                MinimalJson.asArray(result["stack"])
+            }
+            TonApiVersion.V3 -> {
+                val exitCode = (root["exit_code"] as? Number)?.toInt() ?: -1
+                if (exitCode != 0) {
+                    throw TonTransportException("$methodName returned exit_code=$exitCode")
+                }
+                MinimalJson.asArray(root["stack"])
+            }
+        } ?: throw TonTransportException("Missing stack in runGetMethod($methodName) response")
+    }
+
     private fun decodeAddressFromBocSlice(bocBase64: String): String {
-        val bytes = java.util.Base64.getDecoder().decode(bocBase64)
-        // scan standard 33-byte payload tail inside single-cell addr_std BOC
-        // addr_std$10 (2b) + anycast 0 (1b) + wc (8b) + hash (256b) = 267 bits -> 34 bytes padded
-        if (bytes.size < 34) throw TonTransportException("Unexpected jetton wallet slice BOC length: ${bytes.size}")
-        val hasCrc = ((bytes[4].toInt() and 0xFF) and 0x40) != 0
-        val cellEnd = if (hasCrc) bytes.size - 4 else bytes.size
-        val cellDataStart = cellEnd - 34
-        if (cellDataStart < 0) throw TonTransportException("Truncated address cell in BOC")
-
-        // shift left by 3 bits (addr_std$10 + anycast:0)
-        fun readBit(bitIdx: Int): Int {
-            val byteIdx = cellDataStart + (bitIdx / 8)
-            val shift = 7 - (bitIdx % 8)
-            return (bytes[byteIdx].toInt() ushr shift) and 1
+        return try {
+            val cell = BocDeserializer.fromBocBase64(bocBase64)
+            val address = CellSlice(cell).loadAddress()
+                ?: throw TonTransportException("get_wallet_address returned empty address (addr_none)")
+            address.toUserFriendly(bounceable = true)
+        } catch (e: TonTransportException) {
+            throw e
+        } catch (e: Exception) {
+            throw TonTransportException("Failed to decode jetton wallet address BOC: ${e.message}", e)
         }
-
-        var wc = 0
-        for (i in 0 until 8) wc = (wc shl 1) or readBit(3 + i)
-        val signedWc = wc.toByte().toInt()
-        val hash = ByteArray(32)
-        for (b in 0 until 32) {
-            var v = 0
-            for (bit in 0 until 8) v = (v shl 1) or readBit(11 + b * 8 + bit)
-            hash[b] = v.toByte()
-        }
-        return TonAddress(signedWc, hash).toUserFriendly(bounceable = true)
     }
 
     private fun extractStackNum(entry: Any?): BigInteger {
@@ -207,10 +206,14 @@ class ToncenterHttpTransport(
 
     private fun parseTonNumber(raw: String): BigInteger {
         val s = raw.trim()
-        return when {
-            s.startsWith("-0x", ignoreCase = true) -> BigInteger(s.substring(3), 16).negate()
-            s.startsWith("0x", ignoreCase = true) -> BigInteger(s.substring(2), 16)
-            else -> BigInteger(s)
+        return try {
+            when {
+                s.startsWith("-0x", ignoreCase = true) -> BigInteger(s.substring(3), 16).negate()
+                s.startsWith("0x", ignoreCase = true) -> BigInteger(s.substring(2), 16)
+                else -> BigInteger(s)
+            }
+        } catch (e: NumberFormatException) {
+            throw TonTransportException("Invalid TON stack number: $raw", e)
         }
     }
 

@@ -37,6 +37,7 @@ data class SpringTonGuardProperties(
     val walletAddress: String,
     val seedHex: String,
     val pubHex: String,
+    val subwalletId: Long = HighloadV3Config.DEFAULT_SUBWALLET_ID,
     val tonApiUrl: String = "https://toncenter.com/api/v2",
     val tonApiKey: String? = null,
     val tonApiVersion: TonApiVersion = TonApiVersion.V2,
@@ -83,7 +84,10 @@ open class HighloadGuardSpringConfiguration {
     open fun guardMessageBuilder(props: SpringTonGuardProperties): BatchMessageBuilder =
         HighloadV3MessageBuilder(
             keyPair = Ed25519KeyPair.fromHex(props.seedHex, props.pubHex),
-            config = HighloadV3Config(timeoutSeconds = props.contractTimeoutSeconds),
+            config = HighloadV3Config(
+                subwalletId = props.subwalletId,
+                timeoutSeconds = props.contractTimeoutSeconds,
+            ),
         )
 
     @Bean
