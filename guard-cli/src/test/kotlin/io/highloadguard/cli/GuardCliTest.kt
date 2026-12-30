@@ -71,5 +71,17 @@ class GuardCliTest {
         val (c6, out6) = runCli("list-items", "--db", db.toString(), "--status", "IN_BATCH")
         assertEquals(0, c6, out6)
         assertTrue(out6.contains("cli-order-1"))
+
+        val (c7, out7) = runCli(
+            "enqueue", "--db", db.toString(),
+            "--key", "bad-jetton-1", "--to", dest, "--amount", "1000", "--jetton", "not-a-valid-address"
+        )
+        assertEquals(1, c7, out7)
+        assertTrue(out7.contains("Invalid jetton master TON address"))
+
+        // flag before positional argument
+        val (c8, out8) = runCli("inspect-batch", "--raw-boc", "1", "--db", db.toString())
+        assertEquals(0, c8, out8)
+        assertTrue(out8.contains("boc_base64:   te6ccg=="))
     }
 }

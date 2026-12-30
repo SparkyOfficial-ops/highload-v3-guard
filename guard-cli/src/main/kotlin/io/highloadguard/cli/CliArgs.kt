@@ -18,7 +18,9 @@ data class ParsedCli(
 }
 
 object CliArgsParser {
-    fun parse(args: Array<String>): ParsedCli {
+    val DEFAULT_FLAGS: Set<String> = setOf("json", "raw-boc", "check-onchain", "help")
+
+    fun parse(args: Array<String>, knownFlags: Set<String> = DEFAULT_FLAGS): ParsedCli {
         if (args.isEmpty()) {
             return ParsedCli("help", emptyList(), emptyMap(), emptySet())
         }
@@ -28,15 +30,22 @@ object CliArgsParser {
         val flags = LinkedHashSet<String>()
 
         var i = 1
+        var onlyPositionals = false
         while (i < args.size) {
             val token = args[i]
-            if (token.startsWith("--")) {
+            if (onlyPositionals) {
+                positionals.add(token)
+            } else if (token == "--") {
+                onlyPositionals = true
+            } else if (token.startsWith("--")) {
                 val eq = token.indexOf('=')
                 if (eq > 2) {
                     options[token.substring(2, eq)] = token.substring(eq + 1)
                 } else {
                     val key = token.substring(2)
-                    if (i + 1 < args.size && !args[i + 1].startsWith("--")) {
+                    if (key in knownFlags) {
+                        flags.add(key)
+                    } else if (i + 1 < args.size && !args[i + 1].startsWith("--")) {
                         options[key] = args[++i]
                     } else {
                         flags.add(key)

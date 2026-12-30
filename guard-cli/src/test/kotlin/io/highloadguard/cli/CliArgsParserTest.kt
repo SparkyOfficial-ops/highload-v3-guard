@@ -23,4 +23,13 @@ class CliArgsParserTest {
         val parsed = CliArgsParser.parse(emptyArray())
         assertEquals("help", parsed.command)
     }
+
+    @Test
+    fun `keeps positional argument after known boolean flag`() {
+        val parsed = CliArgsParser.parse(arrayOf("inspect-batch", "--raw-boc", "42", "--check-onchain"))
+        assertEquals("inspect-batch", parsed.command)
+        assertEquals(listOf("42"), parsed.positionals)
+        assertTrue(parsed.hasFlag("raw-boc"))
+        assertTrue(parsed.hasFlag("check-onchain"))
+    }
 }

@@ -184,8 +184,11 @@ class GuardCli(
         val amount = cli.opt("amount")?.toLongOrNull() ?: error("--amount (nano) is required")
         val jettonMaster = cli.opt("jetton")
         val comment = cli.opt("comment")
-        val asset = if (jettonMaster != null) Asset.Jetton(jettonMaster) else Asset.Ton
         require(TonAddress.isValid(dest)) { "Invalid destination TON address: $dest" }
+        if (jettonMaster != null) {
+            require(TonAddress.isValid(jettonMaster)) { "Invalid jetton master TON address: $jettonMaster" }
+        }
+        val asset = if (jettonMaster != null) Asset.Jetton(jettonMaster) else Asset.Ton
 
         val wallet = cli.opt("wallet", "HIGHLOAD_WALLET_ADDRESS")
         openStore(cli).use { store ->
@@ -257,17 +260,29 @@ class GuardCli(
     private fun runDaemon(cli: ParsedCli): Int {
         val metricsPort = cli.opt("metrics-port", "GUARD_METRICS_PORT", "9095")!!.toInt()
         val (engine, registry) = openEngine(cli)
-        val metricsServer = if (metricsPort > 0) {
-            PrometheusMetricsServer(registry, port = metricsPort).also {
-                val bound = it.start()
+        var metricsServer: PrometheusMetricsServer? = null
+        try {
+            if (metricsPort > 0) {
+                metricsServer = PrometheusMetricsServer(registry, port = metricsPort)
+                val bound = metricsServer.start()
                 out.println("metrics listening on :$bound/metrics")
             }
-        } else null
 
-        engine.init()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        engine.start(scope)
-        out.println("highload-v3-guard daemon started for wallet=${engine.config.walletAddress}")
+            engine.init()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            engine.start(scope)
+            out.println("highload-v3-guard daemon started for wallet=${engine.config.walletAddress}")
+        } catch (t: Throwable) {
+            try {
+                metricsServer?.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                engine.close()
+            } catch (_: Throwable) {
+            }
+            throw t
+        }
 
         val latch = CountDownLatch(1)
         Runtime.getRuntime().addShutdownHook(Thread {
