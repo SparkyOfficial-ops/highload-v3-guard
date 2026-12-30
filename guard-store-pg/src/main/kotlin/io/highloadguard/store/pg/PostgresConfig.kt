@@ -11,5 +11,12 @@ data class PostgresConfig(
     init {
         require(jdbcUrl.isNotBlank()) { "jdbcUrl must not be blank" }
         require(maxPoolSize > 0) { "maxPoolSize must be > 0" }
+        require(SCHEMA_NAME_PATTERN.matches(schemaName)) {
+            "schemaName must be a valid SQL identifier, got '$schemaName'"
+        }
+    }
+
+    companion object {
+        private val SCHEMA_NAME_PATTERN = Regex("^[a-zA-Z_][a-zA-Z0-9_]*$")
     }
 }

@@ -41,6 +41,7 @@ object SqliteSchema {
         CREATE TABLE IF NOT EXISTS payout_items (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
             idempotency_key TEXT NOT NULL UNIQUE,
+            wallet_address  TEXT,
             batch_id        INTEGER REFERENCES payout_batches(id),
             destination     TEXT NOT NULL,
             amount_nano     INTEGER NOT NULL,
@@ -61,6 +62,7 @@ object SqliteSchema {
         )
         """.trimIndent(),
         "CREATE INDEX IF NOT EXISTS idx_payout_items_status ON payout_items(status, id)",
+        "CREATE INDEX IF NOT EXISTS idx_payout_items_wallet_status ON payout_items(wallet_address, status, id)",
         "CREATE INDEX IF NOT EXISTS idx_payout_items_batch ON payout_items(batch_id)",
         "CREATE INDEX IF NOT EXISTS idx_payout_batches_state ON payout_batches(state, wallet_address)",
         "CREATE INDEX IF NOT EXISTS idx_payout_batches_wallet_release ON payout_batches(wallet_address, released_at)",

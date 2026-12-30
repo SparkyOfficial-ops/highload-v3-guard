@@ -74,7 +74,7 @@ class HighloadGuardEngine(
             throw InvalidDestinationAddressException(request.asset.masterAddress, "invalid jetton master address")
         }
 
-        val result = store.enqueue(request, clock.nowEpochMs())
+        val result = store.enqueue(request, clock.nowEpochMs(), walletAddress = config.walletAddress)
         if (!result.created) {
             log.debug("Idempotent enqueue hit for key={}, existing item#{}", request.idempotencyKey, result.item.id)
         }
@@ -93,34 +93,41 @@ class HighloadGuardEngine(
         BatchInspector.summarize(config.walletAddress, stats(), allocator.policy.totalSlots)
 
     suspend fun recover(): RecoveryReport = tickMutex.withLock {
-        val now = clock.nowEpochMs()
-        val orphaned = store.recoverOrphanedItems(now)
-        val stuckPending = store.failStuckPendingBatches(now)
-        val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
-        val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
+        val walletLock = store.tryAcquireWalletLock(config.walletAddress)
+        if (walletLock == null) {
+            log.debug("Skipping recover for {}: another replica holds the wallet lock", config.walletAddress)
+            return@withLock RecoveryReport(0, 0, 0, 0)
+        }
+        walletLock.use {
+            val now = clock.nowEpochMs()
+            val orphaned = store.recoverOrphanedItems(now, config.walletAddress)
+            val stuckPending = store.failStuckPendingBatches(now, config.walletAddress)
+            val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
+            val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
 
-        if (orphaned > 0 || stuckPending > 0 || packed.isNotEmpty() || sent.isNotEmpty()) {
-            log.info(
-                "Crash recovery: packed={}, sent={}, orphanedRequeued={}, stuckPending={}",
-                packed.size, sent.size, orphaned, stuckPending
+            if (orphaned > 0 || stuckPending > 0 || packed.isNotEmpty() || sent.isNotEmpty()) {
+                log.info(
+                    "Crash recovery: packed={}, sent={}, orphanedRequeued={}, stuckPending={}",
+                    packed.size, sent.size, orphaned, stuckPending
+                )
+            }
+
+            for (batch in packed) {
+                processPackedBatch(batch)
+            }
+            for (batch in sent) {
+                processSentBatch(batch)
+            }
+            processExpiredBatchesIfAutoRequeue()
+
+            refreshMetrics()
+            RecoveryReport(
+                packedBatchesFound = packed.size,
+                sentBatchesFound = sent.size,
+                orphanedItemsRequeued = orphaned,
+                stuckPendingCleaned = stuckPending,
             )
         }
-
-        for (batch in packed) {
-            processPackedBatch(batch)
-        }
-        for (batch in sent) {
-            processSentBatch(batch)
-        }
-        processExpiredBatchesIfAutoRequeue()
-
-        refreshMetrics()
-        RecoveryReport(
-            packedBatchesFound = packed.size,
-            sentBatchesFound = sent.size,
-            orphanedItemsRequeued = orphaned,
-            stuckPendingCleaned = stuckPending,
-        )
     }
 
     fun start(scope: CoroutineScope): Job {
@@ -160,35 +167,43 @@ class HighloadGuardEngine(
             return@withLock
         }
 
-        try {
-            val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
-            for (batch in packed) {
-                if (clock.nowEpochMs() < backoffUntilMs.get()) break
-                processPackedBatch(batch)
-            }
+        val walletLock = store.tryAcquireWalletLock(config.walletAddress)
+        if (walletLock == null) {
+            log.debug("Skipping tick for {}: another replica holds the wallet lock", config.walletAddress)
+            return@withLock
+        }
 
-            val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
-            for (batch in sent) {
-                if (clock.nowEpochMs() < backoffUntilMs.get()) break
-                processSentBatch(batch)
-            }
+        walletLock.use {
+            try {
+                val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
+                for (batch in packed) {
+                    if (clock.nowEpochMs() < backoffUntilMs.get()) break
+                    processPackedBatch(batch)
+                }
 
-            if (clock.nowEpochMs() >= backoffUntilMs.get()) {
-                processExpiredBatchesIfAutoRequeue()
-            }
+                val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
+                for (batch in sent) {
+                    if (clock.nowEpochMs() < backoffUntilMs.get()) break
+                    processSentBatch(batch)
+                }
 
-            if (clock.nowEpochMs() >= backoffUntilMs.get()) {
-                val newlyPacked = tryPackNextBatch(forceFlush)
-                if (newlyPacked != null && clock.nowEpochMs() >= backoffUntilMs.get()) {
-                    processPackedBatch(newlyPacked)
-                    val refreshed = store.findBatch(newlyPacked.id)
-                    if (refreshed != null && refreshed.state == BatchState.SENT && clock.nowEpochMs() >= backoffUntilMs.get()) {
-                        processSentBatch(refreshed)
+                if (clock.nowEpochMs() >= backoffUntilMs.get()) {
+                    processExpiredBatchesIfAutoRequeue()
+                }
+
+                if (clock.nowEpochMs() >= backoffUntilMs.get()) {
+                    val newlyPacked = tryPackNextBatch(forceFlush)
+                    if (newlyPacked != null && clock.nowEpochMs() >= backoffUntilMs.get()) {
+                        processPackedBatch(newlyPacked)
+                        val refreshed = store.findBatch(newlyPacked.id)
+                        if (refreshed != null && refreshed.state == BatchState.SENT && clock.nowEpochMs() >= backoffUntilMs.get()) {
+                            processSentBatch(refreshed)
+                        }
                     }
                 }
+            } finally {
+                refreshMetrics()
             }
-        } finally {
-            refreshMetrics()
         }
     }
 
@@ -196,7 +211,7 @@ class HighloadGuardEngine(
         val deadline = clock.nowEpochMs() + timeoutMs
         while (clock.nowEpochMs() <= deadline) {
             tick(forceFlush = true)
-            val queued = store.countQueuedItems()
+            val queued = store.countQueuedItems(config.walletAddress)
             val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
             val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
             if (queued == 0L && packed.isEmpty() && sent.isEmpty()) {
@@ -263,12 +278,12 @@ class HighloadGuardEngine(
 
     private suspend fun tryPackNextBatch(forceFlush: Boolean): PayoutBatch? {
         val now = clock.nowEpochMs()
-        val queuedCount = store.countQueuedItems()
-        val oldestCreatedAt = store.oldestQueuedCreatedAt()
+        val queuedCount = store.countQueuedItems(config.walletAddress)
+        val oldestCreatedAt = store.oldestQueuedCreatedAt(config.walletAddress)
         val decision = batcher.evaluate(queuedCount, oldestCreatedAt, now, force = forceFlush)
         if (!decision.shouldFlush) return null
 
-        val previewItems = store.listQueuedItems(config.maxBatchSize)
+        val previewItems = store.listQueuedItems(config.maxBatchSize, config.walletAddress)
         if (previewItems.isEmpty()) return null
 
         val jettonMasters = previewItems
@@ -542,7 +557,7 @@ class HighloadGuardEngine(
 
     private fun refreshMetrics() {
         val now = clock.nowEpochMs()
-        val queued = store.countQueuedItems()
+        val queued = store.countQueuedItems(config.walletAddress)
         val occupied = store.countOccupiedSlots(config.walletAddress, now - allocator.policy.holdDurationMs)
         val utilization = (occupied.toDouble() / allocator.policy.totalSlots.toDouble()) * 100.0
         metrics.updateQueueDepth(queued)

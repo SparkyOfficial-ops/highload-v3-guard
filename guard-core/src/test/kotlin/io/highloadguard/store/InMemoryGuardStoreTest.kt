@@ -55,4 +55,25 @@ class InMemoryGuardStoreTest {
         assertEquals(BatchState.PACKED, reused.batch.state)
         assertEquals(QueryId(0, 0), reused.batch.queryId)
     }
+
+    @Test
+    fun `isolates queued items and stuck pending recovery per wallet`() {
+        val store = InMemoryGuardStore()
+        val allocator = DefaultQueryIdAllocator()
+        store.enqueue(PayoutRequest("wa-1", "EQ1", 100L, Asset.Ton), 1_000L, walletAddress = "EQWalletA")
+        store.enqueue(PayoutRequest("wb-1", "EQ2", 200L, Asset.Ton), 1_000L, walletAddress = "EQWalletB")
+
+        assertEquals(1L, store.countQueuedItems("EQWalletA"))
+        assertEquals(1L, store.countQueuedItems("EQWalletB"))
+
+        val pendingA = store.createPendingBatch("EQWalletA", 10, 200L, allocator, 1_100L)!!
+        val pendingB = store.createPendingBatch("EQWalletB", 10, 200L, allocator, 1_100L)!!
+        assertEquals(listOf("wa-1"), pendingA.items.map { it.idempotencyKey })
+        assertEquals(listOf("wb-1"), pendingB.items.map { it.idempotencyKey })
+
+        // Failing stuck pending for wallet A must NOT touch wallet B
+        assertEquals(1, store.failStuckPendingBatches(2_000L, "EQWalletA"))
+        assertEquals(BatchState.FAILED, store.findBatch(pendingA.batch.id)!!.state)
+        assertEquals(BatchState.PENDING, store.findBatch(pendingB.batch.id)!!.state)
+    }
 }

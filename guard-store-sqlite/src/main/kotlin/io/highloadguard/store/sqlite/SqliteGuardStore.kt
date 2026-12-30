@@ -74,7 +74,7 @@ class SqliteGuardStore(
         }
     }
 
-    override fun enqueue(request: PayoutRequest, nowEpochMs: Long): EnqueueResult = inWriteTx { conn ->
+    override fun enqueue(request: PayoutRequest, nowEpochMs: Long, walletAddress: String?): EnqueueResult = inWriteTx { conn ->
         findItemByKeyInternal(conn, request.idempotencyKey)?.let { existing ->
             return@inWriteTx EnqueueResult(existing, created = false)
         }
@@ -82,21 +82,22 @@ class SqliteGuardStore(
         val id = conn.prepareStatement(
             """
             INSERT INTO payout_items (
-                idempotency_key, batch_id, destination, amount_nano,
+                idempotency_key, wallet_address, batch_id, destination, amount_nano,
                 asset_type, asset_master, comment, payload_boc, status, created_at
-            ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent(),
             Statement.RETURN_GENERATED_KEYS,
         ).use { ps ->
             ps.setString(1, request.idempotencyKey)
-            ps.setString(2, request.destination)
-            ps.setLong(3, request.amountNano)
-            ps.setString(4, request.asset.typeName)
-            setNullableString(ps, 5, request.asset.masterAddress)
-            setNullableString(ps, 6, request.comment)
-            setNullableString(ps, 7, request.payloadBoc)
-            ps.setString(8, PayoutStatus.QUEUED.name)
-            ps.setLong(9, nowEpochMs)
+            setNullableString(ps, 2, walletAddress)
+            ps.setString(3, request.destination)
+            ps.setLong(4, request.amountNano)
+            ps.setString(5, request.asset.typeName)
+            setNullableString(ps, 6, request.asset.masterAddress)
+            setNullableString(ps, 7, request.comment)
+            setNullableString(ps, 8, request.payloadBoc)
+            ps.setString(9, PayoutStatus.QUEUED.name)
+            ps.setLong(10, nowEpochMs)
             ps.executeUpdate()
             ps.generatedKeys.use { keys ->
                 check(keys.next()) { "failed to obtain generated payout_items.id" }
@@ -141,20 +142,32 @@ class SqliteGuardStore(
         }
     }
 
-    override fun listQueuedItems(limit: Int): List<PayoutItem> = synchronized(lock) {
-        listQueuedInternal(connection, limit)
+    override fun listQueuedItems(limit: Int, walletAddress: String?): List<PayoutItem> = synchronized(lock) {
+        listQueuedInternal(connection, limit, walletAddress)
     }
 
-    override fun countQueuedItems(): Long = synchronized(lock) {
-        connection.prepareStatement("SELECT COUNT(*) FROM payout_items WHERE status = ?").use { ps ->
+    override fun countQueuedItems(walletAddress: String?): Long = synchronized(lock) {
+        val sql = if (walletAddress != null) {
+            "SELECT COUNT(*) FROM payout_items WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?)"
+        } else {
+            "SELECT COUNT(*) FROM payout_items WHERE status = ?"
+        }
+        connection.prepareStatement(sql).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
+            if (walletAddress != null) ps.setString(2, walletAddress)
             ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
         }
     }
 
-    override fun oldestQueuedCreatedAt(): Long? = synchronized(lock) {
-        connection.prepareStatement("SELECT MIN(created_at) FROM payout_items WHERE status = ?").use { ps ->
+    override fun oldestQueuedCreatedAt(walletAddress: String?): Long? = synchronized(lock) {
+        val sql = if (walletAddress != null) {
+            "SELECT MIN(created_at) FROM payout_items WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?)"
+        } else {
+            "SELECT MIN(created_at) FROM payout_items WHERE status = ?"
+        }
+        connection.prepareStatement(sql).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
+            if (walletAddress != null) ps.setString(2, walletAddress)
             ps.executeQuery().use { rs ->
                 if (rs.next()) {
                     val v = rs.getLong(1)
@@ -176,9 +189,9 @@ class SqliteGuardStore(
         messageSigner: (queryId: QueryId, validUntilSeconds: Long, items: List<PayoutItem>) -> SignedBatchMessage,
     ): PackedBatchResult? = inWriteTx { conn ->
         val queued = if (itemIds != null) {
-            listQueuedByIdsInternal(conn, itemIds, maxBatchSize)
+            listQueuedByIdsInternal(conn, itemIds, maxBatchSize, walletAddress)
         } else {
-            listQueuedInternal(conn, maxBatchSize)
+            listQueuedInternal(conn, maxBatchSize, walletAddress)
         }
         if (queued.isEmpty()) return@inWriteTx null
 
@@ -210,7 +223,7 @@ class SqliteGuardStore(
         allocator: QueryIdAllocator,
         nowEpochMs: Long,
     ): PackedBatchResult? = inWriteTx { conn ->
-        val queued = listQueuedInternal(conn, maxBatchSize)
+        val queued = listQueuedInternal(conn, maxBatchSize, walletAddress)
         if (queued.isEmpty()) return@inWriteTx null
 
         val queryId = allocateQueryIdInTx(conn, walletAddress, allocator, nowEpochMs)
@@ -451,12 +464,14 @@ class SqliteGuardStore(
         }
     }
 
-    override fun recoverOrphanedItems(nowEpochMs: Long): Int = inWriteTx { conn ->
+    override fun recoverOrphanedItems(nowEpochMs: Long, walletAddress: String?): Int = inWriteTx { conn ->
+        val walletClause = if (walletAddress != null) "AND (wallet_address IS NULL OR wallet_address = ?)" else ""
         conn.prepareStatement(
             """
             UPDATE payout_items
             SET status = ?, batch_id = NULL
             WHERE status = ?
+              $walletClause
               AND (
                   batch_id IS NULL
                   OR batch_id NOT IN (
@@ -465,21 +480,27 @@ class SqliteGuardStore(
               )
             """.trimIndent()
         ).use { ps ->
-            ps.setString(1, PayoutStatus.QUEUED.name)
-            ps.setString(2, PayoutStatus.IN_BATCH.name)
-            ps.setString(3, BatchState.PENDING.name)
-            ps.setString(4, BatchState.PACKED.name)
-            ps.setString(5, BatchState.SENT.name)
+            var idx = 1
+            ps.setString(idx++, PayoutStatus.QUEUED.name)
+            ps.setString(idx++, PayoutStatus.IN_BATCH.name)
+            if (walletAddress != null) ps.setString(idx++, walletAddress)
+            ps.setString(idx++, BatchState.PENDING.name)
+            ps.setString(idx++, BatchState.PACKED.name)
+            ps.setString(idx, BatchState.SENT.name)
             ps.executeUpdate()
         }
     }
 
-    override fun failStuckPendingBatches(nowEpochMs: Long): Int = inWriteTx { conn ->
+    override fun failStuckPendingBatches(nowEpochMs: Long, walletAddress: String?): Int = inWriteTx { conn ->
         val pendingIds = mutableListOf<Long>()
-        conn.prepareStatement(
+        val sql = if (walletAddress != null) {
+            "SELECT id FROM payout_batches WHERE state = ? AND boc_base64 IS NULL AND wallet_address = ?"
+        } else {
             "SELECT id FROM payout_batches WHERE state = ? AND boc_base64 IS NULL"
-        ).use { ps ->
+        }
+        conn.prepareStatement(sql).use { ps ->
             ps.setString(1, BatchState.PENDING.name)
+            if (walletAddress != null) ps.setString(2, walletAddress)
             ps.executeQuery().use { rs ->
                 while (rs.next()) pendingIds.add(rs.getLong(1))
             }
@@ -511,8 +532,11 @@ class SqliteGuardStore(
 
     override fun getStats(walletAddress: String, windowStartEpochMs: Long): StoreStats = synchronized(lock) {
         val itemCounts = mutableMapOf<PayoutStatus, Long>()
-        connection.createStatement().use { st ->
-            st.executeQuery("SELECT status, COUNT(*) FROM payout_items GROUP BY status").use { rs ->
+        connection.prepareStatement(
+            "SELECT status, COUNT(*) FROM payout_items WHERE wallet_address IS NULL OR wallet_address = ? GROUP BY status"
+        ).use { ps ->
+            ps.setString(1, walletAddress)
+            ps.executeQuery().use { rs ->
                 while (rs.next()) {
                     itemCounts[PayoutStatus.valueOf(rs.getString(1))] = rs.getLong(2)
                 }
@@ -708,12 +732,17 @@ class SqliteGuardStore(
         }
     }
 
-    private fun listQueuedInternal(conn: Connection, limit: Int): List<PayoutItem> {
-        return conn.prepareStatement(
+    private fun listQueuedInternal(conn: Connection, limit: Int, walletAddress: String?): List<PayoutItem> {
+        val sql = if (walletAddress != null) {
+            "SELECT * FROM payout_items WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?) ORDER BY id ASC LIMIT ?"
+        } else {
             "SELECT * FROM payout_items WHERE status = ? ORDER BY id ASC LIMIT ?"
-        ).use { ps ->
-            ps.setString(1, PayoutStatus.QUEUED.name)
-            ps.setInt(2, limit)
+        }
+        return conn.prepareStatement(sql).use { ps ->
+            var idx = 1
+            ps.setString(idx++, PayoutStatus.QUEUED.name)
+            if (walletAddress != null) ps.setString(idx++, walletAddress)
+            ps.setInt(idx, limit)
             ps.executeQuery().use { rs ->
                 val list = mutableListOf<PayoutItem>()
                 while (rs.next()) list.add(mapItem(rs))
@@ -722,15 +751,23 @@ class SqliteGuardStore(
         }
     }
 
-    private fun listQueuedByIdsInternal(conn: Connection, itemIds: List<Long>, limit: Int): List<PayoutItem> {
+    private fun listQueuedByIdsInternal(
+        conn: Connection,
+        itemIds: List<Long>,
+        limit: Int,
+        walletAddress: String?,
+    ): List<PayoutItem> {
         if (itemIds.isEmpty()) return emptyList()
         val placeholders = itemIds.joinToString(",") { "?" }
+        val walletClause = if (walletAddress != null) "AND (wallet_address IS NULL OR wallet_address = ?)" else ""
         return conn.prepareStatement(
-            "SELECT * FROM payout_items WHERE status = ? AND id IN ($placeholders) ORDER BY id ASC LIMIT ?"
+            "SELECT * FROM payout_items WHERE status = ? $walletClause AND id IN ($placeholders) ORDER BY id ASC LIMIT ?"
         ).use { ps ->
-            ps.setString(1, PayoutStatus.QUEUED.name)
-            itemIds.forEachIndexed { idx, id -> ps.setLong(idx + 2, id) }
-            ps.setInt(itemIds.size + 2, limit)
+            var idx = 1
+            ps.setString(idx++, PayoutStatus.QUEUED.name)
+            if (walletAddress != null) ps.setString(idx++, walletAddress)
+            for (id in itemIds) ps.setLong(idx++, id)
+            ps.setInt(idx, limit)
             ps.executeQuery().use { rs ->
                 val list = mutableListOf<PayoutItem>()
                 while (rs.next()) list.add(mapItem(rs))

@@ -34,7 +34,7 @@ data class StoreStats(
 interface GuardStore : AutoCloseable {
     fun initSchema()
 
-    fun enqueue(request: PayoutRequest, nowEpochMs: Long): EnqueueResult
+    fun enqueue(request: PayoutRequest, nowEpochMs: Long, walletAddress: String? = null): EnqueueResult
 
     fun findItemByIdempotencyKey(idempotencyKey: String): PayoutItem?
 
@@ -42,11 +42,11 @@ interface GuardStore : AutoCloseable {
 
     fun listItemsByStatus(status: PayoutStatus, limit: Int = 50): List<PayoutItem>
 
-    fun listQueuedItems(limit: Int): List<PayoutItem>
+    fun listQueuedItems(limit: Int, walletAddress: String? = null): List<PayoutItem>
 
-    fun countQueuedItems(): Long
+    fun countQueuedItems(walletAddress: String? = null): Long
 
-    fun oldestQueuedCreatedAt(): Long?
+    fun oldestQueuedCreatedAt(walletAddress: String? = null): Long?
 
     fun allocateAndPackBatch(
         walletAddress: String,
@@ -92,11 +92,18 @@ interface GuardStore : AutoCloseable {
 
     fun countOccupiedSlots(walletAddress: String, windowStartEpochMs: Long): Long
 
-    fun recoverOrphanedItems(nowEpochMs: Long): Int
+    fun recoverOrphanedItems(nowEpochMs: Long, walletAddress: String? = null): Int
 
-    fun failStuckPendingBatches(nowEpochMs: Long): Int
+    fun failStuckPendingBatches(nowEpochMs: Long, walletAddress: String? = null): Int
 
     fun getStats(walletAddress: String, windowStartEpochMs: Long): StoreStats
+
+    /**
+     * Acquires a cluster-wide non-blocking lock for [walletAddress] (e.g. Postgres session advisory lock)
+     * so multiple replicas do not process the same PACKED/SENT batches concurrently.
+     * Returns null if another replica currently holds the lock.
+     */
+    fun tryAcquireWalletLock(walletAddress: String): AutoCloseable? = AutoCloseable {}
 
     override fun close() {}
 }

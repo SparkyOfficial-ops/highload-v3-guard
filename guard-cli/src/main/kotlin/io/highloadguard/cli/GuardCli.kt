@@ -187,6 +187,7 @@ class GuardCli(
         val asset = if (jettonMaster != null) Asset.Jetton(jettonMaster) else Asset.Ton
         require(TonAddress.isValid(dest)) { "Invalid destination TON address: $dest" }
 
+        val wallet = cli.opt("wallet", "HIGHLOAD_WALLET_ADDRESS")
         openStore(cli).use { store ->
             store.initSchema()
             val res = store.enqueue(
@@ -198,6 +199,7 @@ class GuardCli(
                     comment = comment,
                 ),
                 nowEpochMs = System.currentTimeMillis(),
+                walletAddress = wallet,
             )
             out.println("enqueued item #${res.item.id} key=${res.item.idempotencyKey} created=${res.created} status=${res.item.status}")
         }

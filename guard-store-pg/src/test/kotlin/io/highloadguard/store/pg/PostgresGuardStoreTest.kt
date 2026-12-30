@@ -25,7 +25,11 @@ class PostgresSchemaTest {
         assertTrue(ddl.contains("query_id_cursor"))
         assertTrue(ddl.contains("payout_batches_archive"))
         assertTrue(ddl.contains("idx_pg_payout_items_status"))
+        assertTrue(ddl.contains("idx_pg_payout_items_wallet_status"))
         assertTrue(ddl.contains("UNIQUE (wallet_address, query_shift, query_bit)"))
+
+        val customDdl = PostgresSchema.statements("ton_payouts").joinToString("\n")
+        assertTrue(customDdl.contains("""CREATE SCHEMA IF NOT EXISTS "ton_payouts""""))
     }
 }
 

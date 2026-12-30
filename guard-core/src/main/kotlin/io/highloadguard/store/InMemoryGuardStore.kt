@@ -19,13 +19,14 @@ class InMemoryGuardStore : GuardStore {
     private val batchSeq = AtomicLong(0L)
 
     private val itemsById = LinkedHashMap<Long, PayoutItem>()
+    private val itemWalletById = HashMap<Long, String?>()
     private val itemIdByKey = HashMap<String, Long>()
     private val batchesById = LinkedHashMap<Long, PayoutBatch>()
     private val cursors = HashMap<String, QueryIdCursor>()
 
     override fun initSchema() = Unit
 
-    override fun enqueue(request: PayoutRequest, nowEpochMs: Long): EnqueueResult = synchronized(lock) {
+    override fun enqueue(request: PayoutRequest, nowEpochMs: Long, walletAddress: String?): EnqueueResult = synchronized(lock) {
         val existingId = itemIdByKey[request.idempotencyKey]
         if (existingId != null) {
             return@synchronized EnqueueResult(itemsById.getValue(existingId), created = false)
@@ -44,6 +45,7 @@ class InMemoryGuardStore : GuardStore {
             createdAt = nowEpochMs,
         )
         itemsById[id] = item
+        itemWalletById[id] = walletAddress
         itemIdByKey[request.idempotencyKey] = id
         EnqueueResult(item, created = true)
     }
@@ -60,16 +62,27 @@ class InMemoryGuardStore : GuardStore {
         itemsById.values.filter { it.status == status }.sortedByDescending { it.id }.take(limit)
     }
 
-    override fun listQueuedItems(limit: Int): List<PayoutItem> = synchronized(lock) {
-        itemsById.values.filter { it.status == PayoutStatus.QUEUED }.sortedBy { it.id }.take(limit)
+    private fun matchesWallet(itemId: Long, walletAddress: String?): Boolean {
+        if (walletAddress == null) return true
+        val itemWallet = itemWalletById[itemId]
+        return itemWallet == null || itemWallet == walletAddress
     }
 
-    override fun countQueuedItems(): Long = synchronized(lock) {
-        itemsById.values.count { it.status == PayoutStatus.QUEUED }.toLong()
+    override fun listQueuedItems(limit: Int, walletAddress: String?): List<PayoutItem> = synchronized(lock) {
+        itemsById.values
+            .filter { it.status == PayoutStatus.QUEUED && matchesWallet(it.id, walletAddress) }
+            .sortedBy { it.id }
+            .take(limit)
     }
 
-    override fun oldestQueuedCreatedAt(): Long? = synchronized(lock) {
-        itemsById.values.filter { it.status == PayoutStatus.QUEUED }.minOfOrNull { it.createdAt }
+    override fun countQueuedItems(walletAddress: String?): Long = synchronized(lock) {
+        itemsById.values.count { it.status == PayoutStatus.QUEUED && matchesWallet(it.id, walletAddress) }.toLong()
+    }
+
+    override fun oldestQueuedCreatedAt(walletAddress: String?): Long? = synchronized(lock) {
+        itemsById.values
+            .filter { it.status == PayoutStatus.QUEUED && matchesWallet(it.id, walletAddress) }
+            .minOfOrNull { it.createdAt }
     }
 
     override fun allocateAndPackBatch(
@@ -84,11 +97,11 @@ class InMemoryGuardStore : GuardStore {
         val queued = if (itemIds != null) {
             val allowed = itemIds.toHashSet()
             itemsById.values
-                .filter { it.status == PayoutStatus.QUEUED && it.id in allowed }
+                .filter { it.status == PayoutStatus.QUEUED && it.id in allowed && matchesWallet(it.id, walletAddress) }
                 .sortedBy { it.id }
                 .take(maxBatchSize)
         } else {
-            listQueuedItems(maxBatchSize)
+            listQueuedItems(maxBatchSize, walletAddress)
         }
         if (queued.isEmpty()) return@synchronized null
 
@@ -126,7 +139,7 @@ class InMemoryGuardStore : GuardStore {
         allocator: QueryIdAllocator,
         nowEpochMs: Long,
     ): PackedBatchResult? = synchronized(lock) {
-        val queued = listQueuedItems(maxBatchSize)
+        val queued = listQueuedItems(maxBatchSize, walletAddress)
         if (queued.isEmpty()) return@synchronized null
 
         val candidate = allocateSlot(walletAddress, allocator, nowEpochMs)
@@ -266,11 +279,11 @@ class InMemoryGuardStore : GuardStore {
         }.toLong()
     }
 
-    override fun recoverOrphanedItems(nowEpochMs: Long): Int = synchronized(lock) {
+    override fun recoverOrphanedItems(nowEpochMs: Long, walletAddress: String?): Int = synchronized(lock) {
         val activeStates = setOf(BatchState.PENDING, BatchState.PACKED, BatchState.SENT)
         var count = 0
         for (item in itemsById.values.toList()) {
-            if (item.status == PayoutStatus.IN_BATCH) {
+            if (item.status == PayoutStatus.IN_BATCH && matchesWallet(item.id, walletAddress)) {
                 val batch = item.batchId?.let { batchesById[it] }
                 if (batch == null || batch.state !in activeStates) {
                     itemsById[item.id] = item.copy(batchId = null, status = PayoutStatus.QUEUED)
@@ -281,8 +294,12 @@ class InMemoryGuardStore : GuardStore {
         count
     }
 
-    override fun failStuckPendingBatches(nowEpochMs: Long): Int = synchronized(lock) {
-        val stuck = batchesById.values.filter { it.state == BatchState.PENDING && it.bocBase64 == null }
+    override fun failStuckPendingBatches(nowEpochMs: Long, walletAddress: String?): Int = synchronized(lock) {
+        val stuck = batchesById.values.filter {
+            it.state == BatchState.PENDING &&
+                it.bocBase64 == null &&
+                (walletAddress == null || it.walletAddress == walletAddress)
+        }
         for (b in stuck) {
             for (item in itemsById.values.filter { it.batchId == b.id }) {
                 itemsById[item.id] = item.copy(batchId = null, status = PayoutStatus.QUEUED)
@@ -297,7 +314,11 @@ class InMemoryGuardStore : GuardStore {
     }
 
     override fun getStats(walletAddress: String, windowStartEpochMs: Long): StoreStats = synchronized(lock) {
-        val byItem = itemsById.values.groupingBy { it.status }.eachCount().mapValues { it.value.toLong() }
+        val byItem = itemsById.values
+            .filter { matchesWallet(it.id, walletAddress) }
+            .groupingBy { it.status }
+            .eachCount()
+            .mapValues { it.value.toLong() }
         val byBatch = batchesById.values
             .filter { it.walletAddress == walletAddress }
             .groupingBy { it.state }

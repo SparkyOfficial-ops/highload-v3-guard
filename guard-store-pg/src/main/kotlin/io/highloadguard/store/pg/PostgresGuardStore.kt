@@ -27,6 +27,7 @@ import javax.sql.DataSource
 class PostgresGuardStore(
     private val dataSource: DataSource,
     private val ownsDataSource: Boolean = false,
+    private val schemaName: String = "public",
 ) : GuardStore {
 
     constructor(config: PostgresConfig) : this(
@@ -42,38 +43,91 @@ class PostgresGuardStore(
             }
         ),
         ownsDataSource = true,
+        schemaName = config.schemaName,
     )
 
     override fun initSchema() {
-        inTx { conn ->
-            conn.createStatement().use { st ->
-                for (sql in PostgresSchema.statements) {
-                    st.execute(sql)
+        dataSource.connection.use { conn ->
+            val prevAutoCommit = conn.autoCommit
+            conn.autoCommit = false
+            try {
+                conn.createStatement().use { st ->
+                    if (schemaName != "public") {
+                        st.execute("""CREATE SCHEMA IF NOT EXISTS "$schemaName"""")
+                    }
+                    conn.schema = schemaName
+                    for (sql in PostgresSchema.statements("public")) {
+                        st.execute(sql)
+                    }
+                }
+                conn.commit()
+            } catch (t: Throwable) {
+                try {
+                    conn.rollback()
+                } catch (_: Throwable) {
+                }
+                throw t
+            } finally {
+                try {
+                    conn.autoCommit = prevAutoCommit
+                } catch (_: Throwable) {
                 }
             }
         }
     }
 
-    override fun enqueue(request: PayoutRequest, nowEpochMs: Long): EnqueueResult = inTx { conn ->
+    override fun tryAcquireWalletLock(walletAddress: String): AutoCloseable? {
+        val lockKey = "tick:$schemaName:$walletAddress"
+        val conn = dataSource.connection
+        val acquired = try {
+            conn.prepareStatement("SELECT pg_try_advisory_lock(hashtext(?))").use { ps ->
+                ps.setString(1, lockKey)
+                ps.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) }
+            }
+        } catch (t: Throwable) {
+            try {
+                conn.close()
+            } catch (_: Throwable) {
+            }
+            throw t
+        }
+        if (!acquired) {
+            conn.close()
+            return null
+        }
+        return AutoCloseable {
+            try {
+                conn.prepareStatement("SELECT pg_advisory_unlock(hashtext(?))").use { ps ->
+                    ps.setString(1, lockKey)
+                    ps.execute()
+                }
+            } finally {
+                conn.close()
+            }
+        }
+    }
+
+    override fun enqueue(request: PayoutRequest, nowEpochMs: Long, walletAddress: String?): EnqueueResult = inTx { conn ->
         val insertedId: Long? = conn.prepareStatement(
             """
             INSERT INTO payout_items (
-                idempotency_key, batch_id, destination, amount_nano,
+                idempotency_key, wallet_address, batch_id, destination, amount_nano,
                 asset_type, asset_master, comment, payload_boc, status, created_at
-            ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING id
             """.trimIndent()
         ).use { ps ->
             ps.setString(1, request.idempotencyKey)
-            ps.setString(2, request.destination)
-            ps.setLong(3, request.amountNano)
-            ps.setString(4, request.asset.typeName)
-            setNullableString(ps, 5, request.asset.masterAddress)
-            setNullableString(ps, 6, request.comment)
-            setNullableString(ps, 7, request.payloadBoc)
-            ps.setString(8, PayoutStatus.QUEUED.name)
-            ps.setLong(9, nowEpochMs)
+            setNullableString(ps, 2, walletAddress)
+            ps.setString(3, request.destination)
+            ps.setLong(4, request.amountNano)
+            ps.setString(5, request.asset.typeName)
+            setNullableString(ps, 6, request.asset.masterAddress)
+            setNullableString(ps, 7, request.comment)
+            setNullableString(ps, 8, request.payloadBoc)
+            ps.setString(9, PayoutStatus.QUEUED.name)
+            ps.setLong(10, nowEpochMs)
             ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else null }
         }
 
@@ -117,26 +171,43 @@ class PostgresGuardStore(
         }
     }
 
-    override fun listQueuedItems(limit: Int): List<PayoutItem> = withConn { conn ->
-        conn.prepareStatement(
+    override fun listQueuedItems(limit: Int, walletAddress: String?): List<PayoutItem> = withConn { conn ->
+        val sql = if (walletAddress != null) {
+            "SELECT * FROM payout_items WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?) ORDER BY id ASC LIMIT ?"
+        } else {
             "SELECT * FROM payout_items WHERE status = ? ORDER BY id ASC LIMIT ?"
-        ).use { ps ->
-            ps.setString(1, PayoutStatus.QUEUED.name)
-            ps.setInt(2, limit)
+        }
+        conn.prepareStatement(sql).use { ps ->
+            var idx = 1
+            ps.setString(idx++, PayoutStatus.QUEUED.name)
+            if (walletAddress != null) ps.setString(idx++, walletAddress)
+            ps.setInt(idx, limit)
             ps.executeQuery().use { rs -> collectItems(rs) }
         }
     }
 
-    override fun countQueuedItems(): Long = withConn { conn ->
-        conn.prepareStatement("SELECT COUNT(*) FROM payout_items WHERE status = ?").use { ps ->
+    override fun countQueuedItems(walletAddress: String?): Long = withConn { conn ->
+        val sql = if (walletAddress != null) {
+            "SELECT COUNT(*) FROM payout_items WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?)"
+        } else {
+            "SELECT COUNT(*) FROM payout_items WHERE status = ?"
+        }
+        conn.prepareStatement(sql).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
+            if (walletAddress != null) ps.setString(2, walletAddress)
             ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
         }
     }
 
-    override fun oldestQueuedCreatedAt(): Long? = withConn { conn ->
-        conn.prepareStatement("SELECT MIN(created_at) FROM payout_items WHERE status = ?").use { ps ->
+    override fun oldestQueuedCreatedAt(walletAddress: String?): Long? = withConn { conn ->
+        val sql = if (walletAddress != null) {
+            "SELECT MIN(created_at) FROM payout_items WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?)"
+        } else {
+            "SELECT MIN(created_at) FROM payout_items WHERE status = ?"
+        }
+        conn.prepareStatement(sql).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
+            if (walletAddress != null) ps.setString(2, walletAddress)
             ps.executeQuery().use { rs ->
                 if (rs.next()) {
                     val v = rs.getLong(1)
@@ -159,9 +230,9 @@ class PostgresGuardStore(
         acquireWalletAdvisoryLock(conn, walletAddress)
 
         val queued = if (itemIds != null) {
-            lockQueuedItemsByIds(conn, itemIds, maxBatchSize)
+            lockQueuedItemsByIds(conn, itemIds, maxBatchSize, walletAddress)
         } else {
-            lockQueuedItems(conn, maxBatchSize)
+            lockQueuedItems(conn, maxBatchSize, walletAddress)
         }
         if (queued.isEmpty()) return@inTx null
 
@@ -195,7 +266,7 @@ class PostgresGuardStore(
     ): PackedBatchResult? = inTx { conn ->
         acquireWalletAdvisoryLock(conn, walletAddress)
 
-        val queued = lockQueuedItems(conn, maxBatchSize)
+        val queued = lockQueuedItems(conn, maxBatchSize, walletAddress)
         if (queued.isEmpty()) return@inTx null
 
         val queryId = allocateQueryIdInTx(conn, walletAddress, allocator, nowEpochMs)
@@ -427,12 +498,14 @@ class PostgresGuardStore(
         }
     }
 
-    override fun recoverOrphanedItems(nowEpochMs: Long): Int = inTx { conn ->
+    override fun recoverOrphanedItems(nowEpochMs: Long, walletAddress: String?): Int = inTx { conn ->
+        val walletClause = if (walletAddress != null) "AND (wallet_address IS NULL OR wallet_address = ?)" else ""
         conn.prepareStatement(
             """
             UPDATE payout_items
             SET status = ?, batch_id = NULL
             WHERE status = ?
+              $walletClause
               AND (
                   batch_id IS NULL
                   OR batch_id NOT IN (
@@ -441,21 +514,27 @@ class PostgresGuardStore(
               )
             """.trimIndent()
         ).use { ps ->
-            ps.setString(1, PayoutStatus.QUEUED.name)
-            ps.setString(2, PayoutStatus.IN_BATCH.name)
-            ps.setString(3, BatchState.PENDING.name)
-            ps.setString(4, BatchState.PACKED.name)
-            ps.setString(5, BatchState.SENT.name)
+            var idx = 1
+            ps.setString(idx++, PayoutStatus.QUEUED.name)
+            ps.setString(idx++, PayoutStatus.IN_BATCH.name)
+            if (walletAddress != null) ps.setString(idx++, walletAddress)
+            ps.setString(idx++, BatchState.PENDING.name)
+            ps.setString(idx++, BatchState.PACKED.name)
+            ps.setString(idx, BatchState.SENT.name)
             ps.executeUpdate()
         }
     }
 
-    override fun failStuckPendingBatches(nowEpochMs: Long): Int = inTx { conn ->
+    override fun failStuckPendingBatches(nowEpochMs: Long, walletAddress: String?): Int = inTx { conn ->
         val pendingIds = mutableListOf<Long>()
-        conn.prepareStatement(
+        val sql = if (walletAddress != null) {
+            "SELECT id FROM payout_batches WHERE state = ? AND boc_base64 IS NULL AND wallet_address = ? FOR UPDATE"
+        } else {
             "SELECT id FROM payout_batches WHERE state = ? AND boc_base64 IS NULL FOR UPDATE"
-        ).use { ps ->
+        }
+        conn.prepareStatement(sql).use { ps ->
             ps.setString(1, BatchState.PENDING.name)
+            if (walletAddress != null) ps.setString(2, walletAddress)
             ps.executeQuery().use { rs ->
                 while (rs.next()) pendingIds.add(rs.getLong(1))
             }
@@ -487,8 +566,11 @@ class PostgresGuardStore(
 
     override fun getStats(walletAddress: String, windowStartEpochMs: Long): StoreStats = withConn { conn ->
         val itemCounts = mutableMapOf<PayoutStatus, Long>()
-        conn.createStatement().use { st ->
-            st.executeQuery("SELECT status, COUNT(*) FROM payout_items GROUP BY status").use { rs ->
+        conn.prepareStatement(
+            "SELECT status, COUNT(*) FROM payout_items WHERE wallet_address IS NULL OR wallet_address = ? GROUP BY status"
+        ).use { ps ->
+            ps.setString(1, walletAddress)
+            ps.executeQuery().use { rs ->
                 while (rs.next()) itemCounts[PayoutStatus.valueOf(rs.getString(1))] = rs.getLong(2)
             }
         }
@@ -536,25 +618,40 @@ class PostgresGuardStore(
         }
     }
 
-    private fun lockQueuedItems(conn: Connection, limit: Int): List<PayoutItem> {
+    private fun lockQueuedItems(conn: Connection, limit: Int, walletAddress: String): List<PayoutItem> {
         return conn.prepareStatement(
-            "SELECT * FROM payout_items WHERE status = ? ORDER BY id ASC LIMIT ? FOR UPDATE SKIP LOCKED"
+            """
+            SELECT * FROM payout_items
+            WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?)
+            ORDER BY id ASC LIMIT ? FOR UPDATE SKIP LOCKED
+            """.trimIndent()
         ).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
-            ps.setInt(2, limit)
+            ps.setString(2, walletAddress)
+            ps.setInt(3, limit)
             ps.executeQuery().use { rs -> collectItems(rs) }
         }
     }
 
-    private fun lockQueuedItemsByIds(conn: Connection, itemIds: List<Long>, limit: Int): List<PayoutItem> {
+    private fun lockQueuedItemsByIds(
+        conn: Connection,
+        itemIds: List<Long>,
+        limit: Int,
+        walletAddress: String,
+    ): List<PayoutItem> {
         if (itemIds.isEmpty()) return emptyList()
         val sqlArray = conn.createArrayOf("bigint", itemIds.toTypedArray())
         return conn.prepareStatement(
-            "SELECT * FROM payout_items WHERE status = ? AND id = ANY(?) ORDER BY id ASC LIMIT ? FOR UPDATE SKIP LOCKED"
+            """
+            SELECT * FROM payout_items
+            WHERE status = ? AND (wallet_address IS NULL OR wallet_address = ?) AND id = ANY(?)
+            ORDER BY id ASC LIMIT ? FOR UPDATE SKIP LOCKED
+            """.trimIndent()
         ).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
-            ps.setArray(2, sqlArray)
-            ps.setInt(3, limit)
+            ps.setString(2, walletAddress)
+            ps.setArray(3, sqlArray)
+            ps.setInt(4, limit)
             ps.executeQuery().use { rs -> collectItems(rs) }
         }
     }
@@ -743,9 +840,13 @@ class PostgresGuardStore(
         }
 
     private inline fun <T> withConn(block: (Connection) -> T): T =
-        dataSource.connection.use(block)
+        dataSource.connection.use { conn ->
+            if (schemaName != "public") conn.schema = schemaName
+            block(conn)
+        }
 
     private inline fun <T> inTx(block: (Connection) -> T): T = dataSource.connection.use { conn ->
+        if (schemaName != "public") conn.schema = schemaName
         val prevAutoCommit = conn.autoCommit
         conn.autoCommit = false
         try {
