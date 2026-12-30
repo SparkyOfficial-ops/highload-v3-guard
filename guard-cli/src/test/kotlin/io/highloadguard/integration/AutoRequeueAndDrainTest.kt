@@ -72,14 +72,11 @@ class AutoRequeueAndDrainTest {
             now.addAndGet(50_000L)
             engine.tick()
 
-            // batch #1 failed after expiry and item returned to QUEUED
+            // batch #1 failed after expiry and item was auto-requeued and packed under fresh query_id (0, 1)
             assertEquals(BatchState.FAILED, store.findBatch(1L)!!.state)
-            assertEquals(PayoutStatus.QUEUED, engine.findPayout("auto-1")!!.status)
-
-            // next tick packs under query_id (0, 1)
-            engine.tick(forceFlush = true)
             val b2 = store.findBatch(2L)!!
             assertEquals(QueryId(0, 1), b2.queryId)
+            assertEquals(BatchState.SENT, b2.state)
             transport.confirmOnChain(wallet, QueryId(0, 1))
             engine.tick()
             assertEquals(BatchState.CONFIRMED, store.findBatch(2L)!!.state)

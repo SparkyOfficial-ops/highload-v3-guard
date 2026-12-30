@@ -78,9 +78,18 @@ class InMemoryGuardStore : GuardStore {
         validUntilSeconds: Long,
         allocator: QueryIdAllocator,
         nowEpochMs: Long,
+        itemIds: List<Long>?,
         messageSigner: (queryId: QueryId, validUntilSeconds: Long, items: List<PayoutItem>) -> SignedBatchMessage,
     ): PackedBatchResult? = synchronized(lock) {
-        val queued = listQueuedItems(maxBatchSize)
+        val queued = if (itemIds != null) {
+            val allowed = itemIds.toHashSet()
+            itemsById.values
+                .filter { it.status == PayoutStatus.QUEUED && it.id in allowed }
+                .sortedBy { it.id }
+                .take(maxBatchSize)
+        } else {
+            listQueuedItems(maxBatchSize)
+        }
         if (queued.isEmpty()) return@synchronized null
 
         val candidate = allocateSlot(walletAddress, allocator, nowEpochMs)
@@ -205,6 +214,25 @@ class InMemoryGuardStore : GuardStore {
             state = BatchState.FAILED,
             lastError = "requeued to new query_id",
             releasedAt = b.releasedAt ?: nowEpochMs,
+        )
+        val requeued = mutableListOf<PayoutItem>()
+        for (item in itemsById.values.filter { it.batchId == batchId }) {
+            val next = item.copy(batchId = null, status = PayoutStatus.QUEUED)
+            itemsById[item.id] = next
+            requeued.add(next)
+        }
+        requeued
+    }
+
+    override fun expireAndRequeueBatch(batchId: Long, error: String?, nowEpochMs: Long): List<PayoutItem> = synchronized(lock) {
+        val b = requireBatch(batchId)
+        BatchStateMachine.requireTransition(batchId, b.state, BatchState.EXPIRED)
+        BatchStateMachine.requireTransition(batchId, BatchState.EXPIRED, BatchState.FAILED)
+        val releasedAt = maxOf(b.validUntil * 1000L, nowEpochMs)
+        batchesById[batchId] = b.copy(
+            state = BatchState.FAILED,
+            lastError = error ?: "expired and requeued to new query_id",
+            releasedAt = b.releasedAt ?: releasedAt,
         )
         val requeued = mutableListOf<PayoutItem>()
         for (item in itemsById.values.filter { it.batchId == batchId }) {

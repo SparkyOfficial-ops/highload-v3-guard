@@ -152,12 +152,17 @@ class PostgresGuardStore(
         validUntilSeconds: Long,
         allocator: QueryIdAllocator,
         nowEpochMs: Long,
+        itemIds: List<Long>?,
         messageSigner: (queryId: QueryId, validUntilSeconds: Long, items: List<PayoutItem>) -> SignedBatchMessage,
     ): PackedBatchResult? = inTx { conn ->
         // serialize query_id cursor advancement per wallet across cluster replicas
         acquireWalletAdvisoryLock(conn, walletAddress)
 
-        val queued = lockQueuedItems(conn, maxBatchSize)
+        val queued = if (itemIds != null) {
+            lockQueuedItemsByIds(conn, itemIds, maxBatchSize)
+        } else {
+            lockQueuedItems(conn, maxBatchSize)
+        }
         if (queued.isEmpty()) return@inTx null
 
         val queryId = allocateQueryIdInTx(conn, walletAddress, allocator, nowEpochMs)
@@ -342,6 +347,35 @@ class PostgresGuardStore(
         items.map { it.copy(batchId = null, status = PayoutStatus.QUEUED) }
     }
 
+    override fun expireAndRequeueBatch(batchId: Long, error: String?, nowEpochMs: Long): List<PayoutItem> = inTx { conn ->
+        val existing = requireBatchForUpdate(conn, batchId)
+        BatchStateMachine.requireTransition(batchId, existing.state, BatchState.EXPIRED)
+        BatchStateMachine.requireTransition(batchId, BatchState.EXPIRED, BatchState.FAILED)
+        val releasedAt = maxOf(existing.validUntil * 1000L, nowEpochMs)
+        val items = listItemsByBatchInternal(conn, batchId)
+        conn.prepareStatement(
+            """
+            UPDATE payout_batches
+            SET state = ?, last_error = ?, released_at = COALESCE(released_at, ?)
+            WHERE id = ?
+            """.trimIndent()
+        ).use { ps ->
+            ps.setString(1, BatchState.FAILED.name)
+            ps.setString(2, error ?: "expired and requeued to new query_id")
+            ps.setLong(3, releasedAt)
+            ps.setLong(4, batchId)
+            ps.executeUpdate()
+        }
+        conn.prepareStatement(
+            "UPDATE payout_items SET batch_id = NULL, status = ? WHERE batch_id = ?"
+        ).use { ps ->
+            ps.setString(1, PayoutStatus.QUEUED.name)
+            ps.setLong(2, batchId)
+            ps.executeUpdate()
+        }
+        items.map { it.copy(batchId = null, status = PayoutStatus.QUEUED) }
+    }
+
     override fun findBatch(batchId: Long): PayoutBatch? = withConn { conn ->
         findBatchInternal(conn, batchId)
     }
@@ -508,6 +542,19 @@ class PostgresGuardStore(
         ).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
             ps.setInt(2, limit)
+            ps.executeQuery().use { rs -> collectItems(rs) }
+        }
+    }
+
+    private fun lockQueuedItemsByIds(conn: Connection, itemIds: List<Long>, limit: Int): List<PayoutItem> {
+        if (itemIds.isEmpty()) return emptyList()
+        val sqlArray = conn.createArrayOf("bigint", itemIds.toTypedArray())
+        return conn.prepareStatement(
+            "SELECT * FROM payout_items WHERE status = ? AND id = ANY(?) ORDER BY id ASC LIMIT ? FOR UPDATE SKIP LOCKED"
+        ).use { ps ->
+            ps.setString(1, PayoutStatus.QUEUED.name)
+            ps.setArray(2, sqlArray)
+            ps.setInt(3, limit)
             ps.executeQuery().use { rs -> collectItems(rs) }
         }
     }

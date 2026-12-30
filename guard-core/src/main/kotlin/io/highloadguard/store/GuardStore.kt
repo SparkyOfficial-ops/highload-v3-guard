@@ -54,6 +54,7 @@ interface GuardStore : AutoCloseable {
         validUntilSeconds: Long,
         allocator: QueryIdAllocator,
         nowEpochMs: Long,
+        itemIds: List<Long>? = null,
         messageSigner: (queryId: QueryId, validUntilSeconds: Long, items: List<PayoutItem>) -> SignedBatchMessage,
     ): PackedBatchResult?
 
@@ -78,6 +79,8 @@ interface GuardStore : AutoCloseable {
     fun markBatchFailed(batchId: Long, error: String?, nowEpochMs: Long): PayoutBatch
 
     fun requeueExpiredBatch(batchId: Long, nowEpochMs: Long): List<PayoutItem>
+
+    fun expireAndRequeueBatch(batchId: Long, error: String?, nowEpochMs: Long): List<PayoutItem>
 
     fun findBatch(batchId: Long): PayoutBatch?
 

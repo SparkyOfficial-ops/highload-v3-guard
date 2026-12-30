@@ -75,7 +75,6 @@ class HighloadGuardEngine(
         }
 
         val result = store.enqueue(request, clock.nowEpochMs())
-        refreshMetrics()
         if (!result.created) {
             log.debug("Idempotent enqueue hit for key={}, existing item#{}", request.idempotencyKey, result.item.id)
         }
@@ -113,6 +112,7 @@ class HighloadGuardEngine(
         for (batch in sent) {
             processSentBatch(batch)
         }
+        processExpiredBatchesIfAutoRequeue()
 
         refreshMetrics()
         RecoveryReport(
@@ -160,21 +160,36 @@ class HighloadGuardEngine(
             return@withLock
         }
 
-        tryPackNextBatch(forceFlush)
+        try {
+            val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
+            for (batch in packed) {
+                if (clock.nowEpochMs() < backoffUntilMs.get()) break
+                processPackedBatch(batch)
+            }
 
-        val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
-        for (batch in packed) {
-            if (clock.nowEpochMs() < backoffUntilMs.get()) break
-            processPackedBatch(batch)
+            val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
+            for (batch in sent) {
+                if (clock.nowEpochMs() < backoffUntilMs.get()) break
+                processSentBatch(batch)
+            }
+
+            if (clock.nowEpochMs() >= backoffUntilMs.get()) {
+                processExpiredBatchesIfAutoRequeue()
+            }
+
+            if (clock.nowEpochMs() >= backoffUntilMs.get()) {
+                val newlyPacked = tryPackNextBatch(forceFlush)
+                if (newlyPacked != null && clock.nowEpochMs() >= backoffUntilMs.get()) {
+                    processPackedBatch(newlyPacked)
+                    val refreshed = store.findBatch(newlyPacked.id)
+                    if (refreshed != null && refreshed.state == BatchState.SENT && clock.nowEpochMs() >= backoffUntilMs.get()) {
+                        processSentBatch(refreshed)
+                    }
+                }
+            }
+        } finally {
+            refreshMetrics()
         }
-
-        val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
-        for (batch in sent) {
-            if (clock.nowEpochMs() < backoffUntilMs.get()) break
-            processSentBatch(batch)
-        }
-
-        refreshMetrics()
     }
 
     suspend fun drain(timeoutMs: Long = 120_000L): Boolean {
@@ -185,7 +200,8 @@ class HighloadGuardEngine(
             val packed = store.findBatchesByState(BatchState.PACKED, config.walletAddress)
             val sent = store.findBatchesByState(BatchState.SENT, config.walletAddress)
             if (queued == 0L && packed.isEmpty() && sent.isEmpty()) {
-                return true
+                val expired = store.findBatchesByState(BatchState.EXPIRED, config.walletAddress)
+                return expired.isEmpty()
             }
             delay(minOf(config.pollIntervalMs, 250L))
         }
@@ -195,6 +211,7 @@ class HighloadGuardEngine(
     suspend fun recheckExpiredBatch(batchId: Long): Boolean = tickMutex.withLock {
         val batch = store.findBatch(batchId) ?: error("Batch#$batchId not found")
         val processed = transport.isQueryProcessed(batch.walletAddress, batch.queryId)
+        consecutiveRateLimits.set(0L)
         if (processed && batch.state != BatchState.CONFIRMED) {
             confirmBatch(batch, clock.nowEpochMs())
         }
@@ -215,7 +232,9 @@ class HighloadGuardEngine(
         }
 
         // double-check on-chain right before requeuing to avoid any duplicate payout
-        if (transport.isQueryProcessed(batch.walletAddress, batch.queryId)) {
+        val processed = transport.isQueryProcessed(batch.walletAddress, batch.queryId)
+        consecutiveRateLimits.set(0L)
+        if (processed) {
             confirmBatch(batch, now)
             return@withLock RequeueResult.AlreadyConfirmedOnChain(batchId)
         }
@@ -230,7 +249,9 @@ class HighloadGuardEngine(
         val batch = store.findBatch(batchId) ?: error("Batch#$batchId not found")
         val now = clock.nowEpochMs()
         if (batch.state == BatchState.SENT || batch.state == BatchState.EXPIRED) {
-            if (transport.isQueryProcessed(batch.walletAddress, batch.queryId)) {
+            val processed = transport.isQueryProcessed(batch.walletAddress, batch.queryId)
+            consecutiveRateLimits.set(0L)
+            if (processed) {
                 return@withLock confirmBatch(batch, now)
             }
         }
@@ -240,15 +261,15 @@ class HighloadGuardEngine(
         failed
     }
 
-    private suspend fun tryPackNextBatch(forceFlush: Boolean) {
+    private suspend fun tryPackNextBatch(forceFlush: Boolean): PayoutBatch? {
         val now = clock.nowEpochMs()
         val queuedCount = store.countQueuedItems()
         val oldestCreatedAt = store.oldestQueuedCreatedAt()
         val decision = batcher.evaluate(queuedCount, oldestCreatedAt, now, force = forceFlush)
-        if (!decision.shouldFlush) return
+        if (!decision.shouldFlush) return null
 
         val previewItems = store.listQueuedItems(config.maxBatchSize)
-        if (previewItems.isEmpty()) return
+        if (previewItems.isEmpty()) return null
 
         val jettonMasters = previewItems
             .mapNotNull { (it.asset as? Asset.Jetton)?.masterAddress }
@@ -262,14 +283,15 @@ class HighloadGuardEngine(
             } else {
                 try {
                     val jw = transport.resolveJettonWalletAddress(config.walletAddress, master)
+                    consecutiveRateLimits.set(0L)
                     jettonWalletCache[master] = jw
                     resolvedJettonWallets[master] = jw
                 } catch (e: RateLimitException) {
                     applyBackoff(e.retryAfterMs)
-                    return
+                    return null
                 } catch (e: TonTransportException) {
                     log.warn("Failed to resolve jetton wallet for master={}: {}", master, e.message)
-                    return
+                    return null
                 }
             }
         }
@@ -277,13 +299,15 @@ class HighloadGuardEngine(
         if (config.checkBalanceBeforePack) {
             val requiredNano = batcher.estimateRequiredTonNano(previewItems)
             val availableNano = try {
-                transport.getWalletBalanceNano(config.walletAddress)
+                transport.getWalletBalanceNano(config.walletAddress).also {
+                    consecutiveRateLimits.set(0L)
+                }
             } catch (e: RateLimitException) {
                 applyBackoff(e.retryAfterMs)
-                return
+                return null
             } catch (e: TonTransportException) {
                 log.warn("Balance check failed before pack: {}", e.message)
-                return
+                return null
             }
             if (availableNano < requiredNano) {
                 log.error(
@@ -295,6 +319,7 @@ class HighloadGuardEngine(
         }
 
         val validUntilSeconds = (now / 1000L) + config.messageTtlSeconds
+        val previewIds = previewItems.map { it.id }
         try {
             val packed = store.allocateAndPackBatch(
                 walletAddress = config.walletAddress,
@@ -302,6 +327,7 @@ class HighloadGuardEngine(
                 validUntilSeconds = validUntilSeconds,
                 allocator = allocator,
                 nowEpochMs = now,
+                itemIds = previewIds,
             ) { queryId, validUntil, items ->
                 messageBuilder.buildSignedBatch(
                     walletAddress = config.walletAddress,
@@ -317,10 +343,12 @@ class HighloadGuardEngine(
                     "Packed batch#{} ({} items, queryId={}, validUntil={}, reason={})",
                     packed.batch.id, packed.items.size, packed.batch.queryId, validUntilSeconds, decision.reason
                 )
+                return packed.batch
             }
         } catch (e: QueryIdExhaustedException) {
             log.warn("{}", e.message)
         }
+        return null
     }
 
     private suspend fun processPackedBatch(batch: PayoutBatch) {
@@ -337,7 +365,9 @@ class HighloadGuardEngine(
         if (nowSec > batch.validUntil + config.gracePeriodSeconds) {
             // process may have been dead for a while; still verify on-chain before expiring
             val processed = try {
-                transport.isQueryProcessed(batch.walletAddress, batch.queryId)
+                transport.isQueryProcessed(batch.walletAddress, batch.queryId).also {
+                    consecutiveRateLimits.set(0L)
+                }
             } catch (e: RateLimitException) {
                 applyBackoff(e.retryAfterMs)
                 return
@@ -351,9 +381,31 @@ class HighloadGuardEngine(
                 confirmBatch(sentBatch, now)
                 return
             }
-            // move PACKED -> SENT -> EXPIRED or fail directly; marking SENT then EXPIRED preserves audit trail
+            // move PACKED -> SENT -> EXPIRED (or FAILED if auto-requeue) preserves audit trail
             store.markBatchSent(batch.id, now)
             handleExpiredBatch(batch.id, "packed batch passed valid_until before send", now)
+            return
+        }
+
+        if (nowSec >= batch.validUntil) {
+            // Already past valid_until, inside gracePeriod: do not send expired BOC; only check on-chain
+            val processed = try {
+                transport.isQueryProcessed(batch.walletAddress, batch.queryId).also {
+                    consecutiveRateLimits.set(0L)
+                }
+            } catch (e: RateLimitException) {
+                applyBackoff(e.retryAfterMs)
+                return
+            } catch (e: TonTransportException) {
+                log.warn("Could not check packed batch#{} during grace period: {}", batch.id, e.message)
+                return
+            }
+            if (processed) {
+                val sentBatch = store.markBatchSent(batch.id, now)
+                confirmBatch(sentBatch, now)
+            } else {
+                log.debug("Packed batch#{} past valid_until ({}), waiting out grace period", batch.id, batch.validUntil)
+            }
             return
         }
 
@@ -383,7 +435,9 @@ class HighloadGuardEngine(
 
     private suspend fun processSentBatch(batch: PayoutBatch) {
         val processed = try {
-            transport.isQueryProcessed(batch.walletAddress, batch.queryId)
+            transport.isQueryProcessed(batch.walletAddress, batch.queryId).also {
+                consecutiveRateLimits.set(0L)
+            }
         } catch (e: RateLimitException) {
             applyBackoff(e.retryAfterMs)
             return
@@ -406,6 +460,7 @@ class HighloadGuardEngine(
                 val boc = batch.bocBase64 ?: return
                 try {
                     transport.sendBoc(boc)
+                    consecutiveRateLimits.set(0L)
                     lastResendAttemptMs[batch.id] = now
                     store.recordBatchRetry(batch.id, "resent same boc before valid_until", now)
                     log.info("Resent identical BOC for batch#{} (queryId={})", batch.id, batch.queryId)
@@ -423,6 +478,35 @@ class HighloadGuardEngine(
         }
     }
 
+    private suspend fun processExpiredBatchesIfAutoRequeue() {
+        if (config.expiredBatchPolicy != ExpiredBatchPolicy.AUTO_REQUEUE_NEW_QUERY_ID) return
+        val expired = store.findBatchesByState(BatchState.EXPIRED, config.walletAddress)
+        for (batch in expired) {
+            if (clock.nowEpochMs() < backoffUntilMs.get()) break
+            val now = clock.nowEpochMs()
+            val nowSec = now / 1000L
+            if (nowSec <= batch.validUntil + config.gracePeriodSeconds) continue
+            val processed = try {
+                transport.isQueryProcessed(batch.walletAddress, batch.queryId).also {
+                    consecutiveRateLimits.set(0L)
+                }
+            } catch (e: RateLimitException) {
+                applyBackoff(e.retryAfterMs)
+                break
+            } catch (e: TonTransportException) {
+                log.warn("Failed checking stranded EXPIRED batch#{}: {}", batch.id, e.message)
+                continue
+            }
+            if (processed) {
+                confirmBatch(batch, now)
+            } else {
+                val requeued = store.requeueExpiredBatch(batch.id, now)
+                metrics.recordBatchTransition(BatchState.FAILED)
+                log.info("Recovered stranded EXPIRED batch#{} and requeued {} items", batch.id, requeued.size)
+            }
+        }
+    }
+
     private fun confirmBatch(batch: PayoutBatch, nowEpochMs: Long): PayoutBatch {
         val confirmed = store.markBatchConfirmed(batch.id, nowEpochMs)
         lastResendAttemptMs.remove(batch.id)
@@ -436,16 +520,18 @@ class HighloadGuardEngine(
     }
 
     private fun handleExpiredBatch(batchId: Long, reason: String, nowEpochMs: Long) {
-        store.markBatchExpired(batchId, reason, nowEpochMs)
         lastResendAttemptMs.remove(batchId)
+        if (config.expiredBatchPolicy == ExpiredBatchPolicy.AUTO_REQUEUE_NEW_QUERY_ID) {
+            val requeued = store.expireAndRequeueBatch(batchId, reason, nowEpochMs)
+            metrics.recordBatchTransition(BatchState.EXPIRED)
+            metrics.recordBatchTransition(BatchState.FAILED)
+            log.info("Atomically expired and auto-requeued {} items from batch#{} ({})", requeued.size, batchId, reason)
+            return
+        }
+
+        store.markBatchExpired(batchId, reason, nowEpochMs)
         metrics.recordBatchTransition(BatchState.EXPIRED)
         log.warn("Batch#{} expired: {}", batchId, reason)
-
-        if (config.expiredBatchPolicy == ExpiredBatchPolicy.AUTO_REQUEUE_NEW_QUERY_ID) {
-            val requeued = store.requeueExpiredBatch(batchId, nowEpochMs)
-            metrics.recordBatchTransition(BatchState.FAILED)
-            log.info("Auto-requeued {} items from expired batch#{} for fresh query_id", requeued.size, batchId)
-        }
     }
 
     private fun applyBackoff(retryAfterMs: Long) {

@@ -172,9 +172,14 @@ class SqliteGuardStore(
         validUntilSeconds: Long,
         allocator: QueryIdAllocator,
         nowEpochMs: Long,
+        itemIds: List<Long>?,
         messageSigner: (queryId: QueryId, validUntilSeconds: Long, items: List<PayoutItem>) -> SignedBatchMessage,
     ): PackedBatchResult? = inWriteTx { conn ->
-        val queued = listQueuedInternal(conn, maxBatchSize)
+        val queued = if (itemIds != null) {
+            listQueuedByIdsInternal(conn, itemIds, maxBatchSize)
+        } else {
+            listQueuedInternal(conn, maxBatchSize)
+        }
         if (queued.isEmpty()) return@inWriteTx null
 
         val queryId = allocateQueryIdInTx(conn, walletAddress, allocator, nowEpochMs)
@@ -344,6 +349,35 @@ class SqliteGuardStore(
             ps.setString(1, BatchState.FAILED.name)
             ps.setString(2, "requeued to new query_id")
             ps.setLong(3, nowEpochMs)
+            ps.setLong(4, batchId)
+            ps.executeUpdate()
+        }
+        conn.prepareStatement(
+            "UPDATE payout_items SET batch_id = NULL, status = ? WHERE batch_id = ?"
+        ).use { ps ->
+            ps.setString(1, PayoutStatus.QUEUED.name)
+            ps.setLong(2, batchId)
+            ps.executeUpdate()
+        }
+        items.map { it.copy(batchId = null, status = PayoutStatus.QUEUED) }
+    }
+
+    override fun expireAndRequeueBatch(batchId: Long, error: String?, nowEpochMs: Long): List<PayoutItem> = inWriteTx { conn ->
+        val existing = requireBatch(conn, batchId)
+        BatchStateMachine.requireTransition(batchId, existing.state, BatchState.EXPIRED)
+        BatchStateMachine.requireTransition(batchId, BatchState.EXPIRED, BatchState.FAILED)
+        val releasedAt = maxOf(existing.validUntil * 1000L, nowEpochMs)
+        val items = listItemsByBatchInternal(conn, batchId)
+        conn.prepareStatement(
+            """
+            UPDATE payout_batches
+            SET state = ?, last_error = ?, released_at = COALESCE(released_at, ?)
+            WHERE id = ?
+            """.trimIndent()
+        ).use { ps ->
+            ps.setString(1, BatchState.FAILED.name)
+            ps.setString(2, error ?: "expired and requeued to new query_id")
+            ps.setLong(3, releasedAt)
             ps.setLong(4, batchId)
             ps.executeUpdate()
         }
@@ -680,6 +714,23 @@ class SqliteGuardStore(
         ).use { ps ->
             ps.setString(1, PayoutStatus.QUEUED.name)
             ps.setInt(2, limit)
+            ps.executeQuery().use { rs ->
+                val list = mutableListOf<PayoutItem>()
+                while (rs.next()) list.add(mapItem(rs))
+                list
+            }
+        }
+    }
+
+    private fun listQueuedByIdsInternal(conn: Connection, itemIds: List<Long>, limit: Int): List<PayoutItem> {
+        if (itemIds.isEmpty()) return emptyList()
+        val placeholders = itemIds.joinToString(",") { "?" }
+        return conn.prepareStatement(
+            "SELECT * FROM payout_items WHERE status = ? AND id IN ($placeholders) ORDER BY id ASC LIMIT ?"
+        ).use { ps ->
+            ps.setString(1, PayoutStatus.QUEUED.name)
+            itemIds.forEachIndexed { idx, id -> ps.setLong(idx + 2, id) }
+            ps.setInt(itemIds.size + 2, limit)
             ps.executeQuery().use { rs ->
                 val list = mutableListOf<PayoutItem>()
                 while (rs.next()) list.add(mapItem(rs))
