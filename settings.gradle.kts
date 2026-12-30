@@ -1,3 +1,7 @@
+plugins {
+    id("io.pfaulabs.kotachi") version "0.14.0"
+}
+
 rootProject.name = "highload-v3-guard"
 
 include(
