@@ -1,7 +1,6 @@
 package io.highloadguard.ton.crypto
 
 import io.highloadguard.ton.TonAddressValidator
-import io.highloadguard.ton.cell.Crc
 import java.util.Base64
 
 data class TonAddress(

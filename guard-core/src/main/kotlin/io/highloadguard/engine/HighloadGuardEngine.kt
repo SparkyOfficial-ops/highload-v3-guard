@@ -377,47 +377,17 @@ class HighloadGuardEngine(
 
         val now = clock.nowEpochMs()
         val nowSec = now / 1000L
-        if (nowSec > batch.validUntil + config.gracePeriodSeconds) {
-            // process may have been dead for a while; still verify on-chain before expiring
-            val processed = try {
-                transport.isQueryProcessed(batch.walletAddress, batch.queryId).also {
-                    consecutiveRateLimits.set(0L)
-                }
-            } catch (e: RateLimitException) {
-                applyBackoff(e.retryAfterMs)
-                return
-            } catch (e: TonTransportException) {
-                log.warn("Could not verify stale packed batch#{}: {}", batch.id, e.message)
-                return
-            }
-
-            if (processed) {
-                val sentBatch = store.markBatchSent(batch.id, now)
-                confirmBatch(sentBatch, now)
-                return
-            }
-            // move PACKED -> SENT -> EXPIRED (or FAILED if auto-requeue) preserves audit trail
-            store.markBatchSent(batch.id, now)
-            handleExpiredBatch(batch.id, "packed batch passed valid_until before send", now)
-            return
-        }
-
         if (nowSec >= batch.validUntil) {
-            // Already past valid_until, inside gracePeriod: do not send expired BOC; only check on-chain
-            val processed = try {
-                transport.isQueryProcessed(batch.walletAddress, batch.queryId).also {
-                    consecutiveRateLimits.set(0L)
-                }
-            } catch (e: RateLimitException) {
-                applyBackoff(e.retryAfterMs)
-                return
-            } catch (e: TonTransportException) {
-                log.warn("Could not check packed batch#{} during grace period: {}", batch.id, e.message)
-                return
-            }
+            val pastGrace = nowSec > batch.validUntil + config.gracePeriodSeconds
+            val context = if (pastGrace) "stale packed batch#${batch.id}" else "packed batch#${batch.id} during grace period"
+            val processed = checkProcessedOrBackoff(batch, context) ?: return
             if (processed) {
                 val sentBatch = store.markBatchSent(batch.id, now)
                 confirmBatch(sentBatch, now)
+            } else if (pastGrace) {
+                // move PACKED -> SENT -> EXPIRED (or FAILED if auto-requeue) preserves audit trail
+                store.markBatchSent(batch.id, now)
+                handleExpiredBatch(batch.id, "packed batch passed valid_until before send", now)
             } else {
                 log.debug("Packed batch#{} past valid_until ({}), waiting out grace period", batch.id, batch.validUntil)
             }
@@ -547,6 +517,20 @@ class HighloadGuardEngine(
         store.markBatchExpired(batchId, reason, nowEpochMs)
         metrics.recordBatchTransition(BatchState.EXPIRED)
         log.warn("Batch#{} expired: {}", batchId, reason)
+    }
+
+    private suspend fun checkProcessedOrBackoff(batch: PayoutBatch, context: String): Boolean? {
+        return try {
+            transport.isQueryProcessed(batch.walletAddress, batch.queryId).also {
+                consecutiveRateLimits.set(0L)
+            }
+        } catch (e: RateLimitException) {
+            applyBackoff(e.retryAfterMs)
+            null
+        } catch (e: TonTransportException) {
+            log.warn("Could not check {}: {}", context, e.message)
+            null
+        }
     }
 
     private fun applyBackoff(retryAfterMs: Long) {

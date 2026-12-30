@@ -97,14 +97,15 @@ class CellBuilder {
     fun storeUInt(value: Long, bits: Int): CellBuilder = apply {
         require(bits in 0..64) { "uint bits out of range: $bits" }
         require(value >= 0L || bits == 64) { "uint value must be >= 0: $value" }
-        require(bitLen + bits <= Cell.MAX_BITS) { "cell bit overflow" }
-        for (i in (bits - 1) downTo 0) {
-            storeBit(((value ushr i) and 1L) != 0L)
-        }
+        storeRawBits(value, bits)
     }
 
     fun storeInt(value: Long, bits: Int): CellBuilder = apply {
         require(bits in 1..64) { "int bits out of range: $bits" }
+        storeRawBits(value, bits)
+    }
+
+    private fun storeRawBits(value: Long, bits: Int) {
         require(bitLen + bits <= Cell.MAX_BITS) { "cell bit overflow" }
         for (i in (bits - 1) downTo 0) {
             storeBit(((value ushr i) and 1L) != 0L)
@@ -143,11 +144,7 @@ class CellBuilder {
         storeUInt(0L, 2) // addr_none$00
     }
 
-    fun storeAddress(address: TonAddress?): CellBuilder = apply {
-        if (address == null) {
-            storeAddressNone()
-            return@apply
-        }
+    fun storeAddress(address: TonAddress): CellBuilder = apply {
         // addr_std$10 anycast:0 workchain:int8 hash:bits256
         storeUInt(2L, 2)
         storeBit(false)

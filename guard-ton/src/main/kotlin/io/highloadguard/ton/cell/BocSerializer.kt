@@ -1,10 +1,11 @@
 package io.highloadguard.ton.cell
 
+import io.highloadguard.ton.crypto.Crc
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 
 object BocSerializer {
-    private val BOC_MAGIC = byteArrayOf(0xB5.toByte(), 0xEE.toByte(), 0x9C.toByte(), 0x72.toByte())
+    internal val BOC_MAGIC = byteArrayOf(0xB5.toByte(), 0xEE.toByte(), 0x9C.toByte(), 0x72.toByte())
 
     fun toBoc(root: Cell, hasCrc32: Boolean = true, hasIndex: Boolean = false): ByteArray {
         val ordered = topologicalOrder(root)

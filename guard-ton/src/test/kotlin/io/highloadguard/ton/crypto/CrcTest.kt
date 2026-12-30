@@ -1,4 +1,4 @@
-package io.highloadguard.ton.cell
+package io.highloadguard.ton.crypto
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test

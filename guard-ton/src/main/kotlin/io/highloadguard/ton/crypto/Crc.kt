@@ -1,4 +1,4 @@
-package io.highloadguard.ton.cell
+package io.highloadguard.ton.crypto
 
 object Crc {
     fun crc16Ccitt(data: ByteArray, offset: Int = 0, length: Int = data.size - offset): Int {

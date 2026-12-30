@@ -16,10 +16,13 @@ class TonAddressTest {
 
         val eq = parsed.toUserFriendly(bounceable = true)
         val uq = parsed.toUserFriendly(bounceable = false)
+        val testBounceable = parsed.toUserFriendly(bounceable = true, testOnly = true, urlSafe = false)
         assertTrue(eq.startsWith("EQ"))
         assertTrue(uq.startsWith("UQ"))
+        assertTrue(testBounceable.startsWith("kQ"))
         assertEquals(parsed, TonAddress.parse(eq))
         assertEquals(parsed, TonAddress.parse(uq))
+        assertEquals(parsed, TonAddress.parse(testBounceable))
     }
 
     @Test

@@ -146,27 +146,22 @@ class ToncenterHttpTransport(
     }
 
     private fun extractRunGetMethodStack(root: Map<String, Any?>, methodName: String): List<Any?> {
-        return when (config.apiVersion) {
+        val payload = when (config.apiVersion) {
             TonApiVersion.V2 -> {
                 if (root["ok"] == false) {
                     throw TonTransportException("Toncenter v2 runGetMethod($methodName) failed: ${root["error"]}")
                 }
-                val result = MinimalJson.asObject(root["result"])
+                MinimalJson.asObject(root["result"])
                     ?: throw TonTransportException("Missing result in runGetMethod($methodName) response")
-                val exitCode = (result["exit_code"] as? Number)?.toInt() ?: -1
-                if (exitCode != 0) {
-                    throw TonTransportException("$methodName returned exit_code=$exitCode")
-                }
-                MinimalJson.asArray(result["stack"])
             }
-            TonApiVersion.V3 -> {
-                val exitCode = (root["exit_code"] as? Number)?.toInt() ?: -1
-                if (exitCode != 0) {
-                    throw TonTransportException("$methodName returned exit_code=$exitCode")
-                }
-                MinimalJson.asArray(root["stack"])
-            }
-        } ?: throw TonTransportException("Missing stack in runGetMethod($methodName) response")
+            TonApiVersion.V3 -> root
+        }
+        val exitCode = (payload["exit_code"] as? Number)?.toInt() ?: -1
+        if (exitCode != 0) {
+            throw TonTransportException("$methodName returned exit_code=$exitCode")
+        }
+        return MinimalJson.asArray(payload["stack"])
+            ?: throw TonTransportException("Missing stack in runGetMethod($methodName) response")
     }
 
     private fun decodeAddressFromBocSlice(bocBase64: String): String {
@@ -190,7 +185,7 @@ class ToncenterHttpTransport(
         }
     }
 
-    private fun extractStackString(entry: Any?): String? {
+    private fun extractStackString(entry: Any): String? {
         return when (entry) {
             is List<*> -> {
                 val second = entry.getOrNull(1)

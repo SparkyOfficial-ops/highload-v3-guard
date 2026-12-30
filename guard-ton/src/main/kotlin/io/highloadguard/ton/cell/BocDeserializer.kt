@@ -1,10 +1,9 @@
 package io.highloadguard.ton.cell
 
+import io.highloadguard.ton.crypto.Crc
 import java.util.Base64
 
 object BocDeserializer {
-    private val BOC_MAGIC = byteArrayOf(0xB5.toByte(), 0xEE.toByte(), 0x9C.toByte(), 0x72.toByte())
-
     fun fromBocBase64(bocBase64: String): Cell {
         val bytes = try {
             Base64.getDecoder().decode(bocBase64.trim())
@@ -17,7 +16,7 @@ object BocDeserializer {
     fun fromBoc(bytes: ByteArray): Cell {
         require(bytes.size >= 10) { "BOC too short: ${bytes.size} bytes" }
         for (i in 0..3) {
-            require(bytes[i] == BOC_MAGIC[i]) {
+            require(bytes[i] == BocSerializer.BOC_MAGIC[i]) {
                 "Invalid BOC magic: expected B5EE9C72"
             }
         }
