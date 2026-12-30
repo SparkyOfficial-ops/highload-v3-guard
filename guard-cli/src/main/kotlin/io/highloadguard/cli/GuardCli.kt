@@ -73,7 +73,7 @@ class GuardCli(
         val marginSec = cli.opt("margin-sec", "GUARD_SAFETY_MARGIN_SEC", "120")!!.toLong()
         openStore(cli).use { store ->
             store.initSchema()
-            val windowStart = System.currentTimeMillis() - (timeoutSec + marginSec) * 1000L
+            val windowStart = System.currentTimeMillis() - (2L * timeoutSec + marginSec) * 1000L
             val stats = store.getStats(wallet, windowStart)
             if (cli.hasFlag("json")) {
                 val cursorJson = stats.cursor?.let { """{"shift":${it.lastShift},"bit":${it.lastBit}}""" } ?: "null"

@@ -18,18 +18,21 @@ class HighloadGuardConfigTest {
             HighloadGuardConfig(walletAddress = "EQW", messageTtlSeconds = 300, contractTimeoutSeconds = 120)
         }
         assertThrows(IllegalArgumentException::class.java) {
+            HighloadGuardConfig(walletAddress = "EQW", messageTtlSeconds = 300, contractTimeoutSeconds = 300)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
             HighloadGuardConfig(walletAddress = "   ")
         }
     }
 
     @Test
-    fun `derives slot window policy from timeout and safety margin`() {
+    fun `derives slot window policy from 2x timeout and safety margin`() {
         val cfg = HighloadGuardConfig(
             walletAddress = "EQW",
             contractTimeoutSeconds = 600,
             safetyMarginSeconds = 60,
         )
         val policy = cfg.slotWindowPolicy()
-        assertEquals(660_000L, policy.holdDurationMs)
+        assertEquals(1_260_000L, policy.holdDurationMs)
     }
 }

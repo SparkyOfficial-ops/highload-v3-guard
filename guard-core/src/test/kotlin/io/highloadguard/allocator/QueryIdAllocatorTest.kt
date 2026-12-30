@@ -26,17 +26,23 @@ class QueryIdAllocatorTest {
     }
 
     @Test
-    fun `prevents slot reuse until released_at + timeout + safetyMargin`() {
+    fun `prevents slot reuse until released_at + 2x timeout + safetyMargin`() {
         val policy = SlotWindowPolicy(contractTimeoutSeconds = 600, safetyMarginSeconds = 60)
         val allocator = DefaultQueryIdAllocator(policy)
         val releasedAt = 1_000_000L
 
+        // still blocked after 1*timeout + safetyMargin (still in old_queries on-chain)
         assertThrows(QueryIdExhaustedException::class.java) {
-            allocator.verifyReusable("EQWallet", QueryId(0, 0), releasedAt, releasedAt + 660_000L)
+            allocator.verifyReusable("EQWallet", QueryId(0, 0), releasedAt, releasedAt + 660_001L)
+        }
+
+        // still blocked at exact boundary 2*timeout + safetyMargin (1_260_000ms)
+        assertThrows(QueryIdExhaustedException::class.java) {
+            allocator.verifyReusable("EQWallet", QueryId(0, 0), releasedAt, releasedAt + 1_260_000L)
         }
 
         assertDoesNotThrow {
-            allocator.verifyReusable("EQWallet", QueryId(0, 0), releasedAt, releasedAt + 660_001L)
+            allocator.verifyReusable("EQWallet", QueryId(0, 0), releasedAt, releasedAt + 1_260_001L)
         }
     }
 }

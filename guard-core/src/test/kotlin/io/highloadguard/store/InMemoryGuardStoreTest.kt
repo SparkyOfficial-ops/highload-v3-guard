@@ -42,7 +42,14 @@ class InMemoryGuardStoreTest {
             }
         }
 
-        val reused = store.allocateAndPackBatch("EQW", 5, 200L, allocator, 42_001L) { q, vu, _ ->
+        // blocked inside 2*30s + 10s = 70s window (releasedAt = 2_000 -> until 72_000)
+        assertThrows(QueryIdExhaustedException::class.java) {
+            store.allocateAndPackBatch("EQW", 5, 200L, allocator, 42_001L) { q, vu, _ ->
+                SignedBatchMessage(q, vu, "boc-2", "h2")
+            }
+        }
+
+        val reused = store.allocateAndPackBatch("EQW", 5, 200L, allocator, 72_001L) { q, vu, _ ->
             SignedBatchMessage(q, vu, "boc-2", "h2")
         }!!
         assertEquals(BatchState.PACKED, reused.batch.state)

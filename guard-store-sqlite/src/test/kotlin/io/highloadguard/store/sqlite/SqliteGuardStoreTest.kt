@@ -100,16 +100,16 @@ class SqliteGuardStoreTest {
             store.markBatchSent(b2.batch.id, 2_100L)
             store.markBatchConfirmed(b2.batch.id, 2_500L)
 
-            // wrap-around back to (0,0) at t=100_000 (< 1_500 + 120_000) must fail
-            store.enqueue(PayoutRequest("k3", "EQC", 100L, Asset.Ton), 100_000L)
+            // wrap-around back to (0,0) at t=150_000 (< 1_500 + 2*100_000 + 20_000 = 221_500) must fail
+            store.enqueue(PayoutRequest("k3", "EQC", 100L, Asset.Ton), 150_000L)
             assertThrows(QueryIdExhaustedException::class.java) {
-                store.allocateAndPackBatch(wallet, 1, 300L, allocator, 100_000L) { q, vu, _ ->
+                store.allocateAndPackBatch(wallet, 1, 300L, allocator, 150_000L) { q, vu, _ ->
                     SignedBatchMessage(q, vu, "boc-3", "h3")
                 }
             }
 
-            // once past released_at + timeout + safetyMargin (1_500 + 120_000 = 121_500), reuse succeeds
-            val b3 = store.allocateAndPackBatch(wallet, 1, 400L, allocator, 121_501L) { q, vu, _ ->
+            // once past released_at + 2*timeout + safetyMargin (1_500 + 220_000 = 221_500), reuse succeeds
+            val b3 = store.allocateAndPackBatch(wallet, 1, 400L, allocator, 221_501L) { q, vu, _ ->
                 SignedBatchMessage(q, vu, "boc-3", "h3")
             }!!
             assertEquals(QueryId(0, 0), b3.batch.queryId)

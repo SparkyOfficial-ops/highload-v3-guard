@@ -32,8 +32,9 @@ data class HighloadGuardConfig(
         require(resendIntervalMs > 0L) { "resendIntervalMs must be positive" }
         require(messageTtlSeconds > 0L) { "messageTtlSeconds must be positive" }
         require(gracePeriodSeconds >= 0L) { "gracePeriodSeconds must be >= 0" }
-        require(contractTimeoutSeconds >= messageTtlSeconds) {
-            "contractTimeoutSeconds ($contractTimeoutSeconds) must be >= messageTtlSeconds ($messageTtlSeconds)"
+        require(contractTimeoutSeconds >= messageTtlSeconds + MIN_CLOCK_SKEW_BUFFER_SECONDS) {
+            "contractTimeoutSeconds ($contractTimeoutSeconds) must be >= messageTtlSeconds ($messageTtlSeconds) + " +
+                "$MIN_CLOCK_SKEW_BUFFER_SECONDS (clock skew buffer to prevent highload-v3 exit_code=35)"
         }
     }
 
@@ -41,6 +42,10 @@ data class HighloadGuardConfig(
         contractTimeoutSeconds = contractTimeoutSeconds,
         safetyMarginSeconds = safetyMarginSeconds,
     )
+
+    companion object {
+        const val MIN_CLOCK_SKEW_BUFFER_SECONDS = 15L
+    }
 }
 
 data class RecoveryReport(

@@ -25,7 +25,7 @@ data class SlotWindowPolicy(
     }
 
     val holdDurationMs: Long
-        get() = (contractTimeoutSeconds + safetyMarginSeconds) * 1000L
+        get() = (2L * contractTimeoutSeconds + safetyMarginSeconds) * 1000L
 
     val totalSlots: Long
         get() = (maxShift + 1L) * (maxBitNumber + 1L)
