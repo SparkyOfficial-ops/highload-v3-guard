@@ -214,7 +214,15 @@ class GuardCli(
         openEngine(cli).use { (engine, _) ->
             engine.init()
             val drained = runBlocking {
-                engine.recover()
+                val report = engine.recover()
+                if (report.packedBatchesFound > 0 || report.sentBatchesFound > 0 ||
+                    report.orphanedItemsRequeued > 0 || report.stuckPendingCleaned > 0
+                ) {
+                    out.println(
+                        "recovered: packed=${report.packedBatchesFound} sent=${report.sentBatchesFound} " +
+                            "orphaned=${report.orphanedItemsRequeued} stuck_pending=${report.stuckPendingCleaned}"
+                    )
+                }
                 engine.drain(timeoutSec * 1000L)
             }
             out.println("drain completed=$drained")

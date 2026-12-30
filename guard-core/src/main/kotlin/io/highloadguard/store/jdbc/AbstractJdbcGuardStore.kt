@@ -181,20 +181,6 @@ abstract class AbstractJdbcGuardStore : GuardStore {
         PackedBatchResult(batch, updatedItems)
     }
 
-    override fun markBatchPacked(batchId: Long, bocBase64: String, nowEpochMs: Long): PayoutBatch = inWriteTransaction { conn ->
-        val existing = requireBatchForUpdate(conn, batchId)
-        BatchStateMachine.requireTransition(batchId, existing.state, BatchState.PACKED)
-        conn.prepareStatement(
-            "UPDATE payout_batches SET state = ?, boc_base64 = ?, last_error = NULL WHERE id = ?"
-        ).use { ps ->
-            ps.setString(1, BatchState.PACKED.name)
-            ps.setString(2, bocBase64)
-            ps.setLong(3, batchId)
-            ps.executeUpdate()
-        }
-        requireBatch(conn, batchId)
-    }
-
     override fun markBatchSent(batchId: Long, sentAtEpochMs: Long): PayoutBatch = inWriteTransaction { conn ->
         val existing = requireBatchForUpdate(conn, batchId)
         BatchStateMachine.requireTransition(batchId, existing.state, BatchState.SENT)

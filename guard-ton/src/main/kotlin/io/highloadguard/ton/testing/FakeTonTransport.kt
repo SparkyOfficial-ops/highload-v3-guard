@@ -24,7 +24,6 @@ class FakeTonTransport(
 
     private val processedQueries = ConcurrentHashMap<String, MutableSet<Int>>()
     private val sendFaults = LinkedBlockingQueue<SendFault>()
-    private val checkFaults = LinkedBlockingQueue<Throwable>()
     private val jettonWallets = ConcurrentHashMap<Pair<String, String>, String>()
     private val bocToQueryMeta = ConcurrentHashMap<String, Pair<String, QueryId>>()
 
@@ -41,10 +40,6 @@ class FakeTonTransport(
 
     fun enqueueSendFault(fault: SendFault) {
         sendFaults.add(fault)
-    }
-
-    fun enqueueCheckFault(error: Throwable) {
-        checkFaults.add(error)
     }
 
     fun confirmOnChain(walletAddress: String, queryId: QueryId) {
@@ -75,7 +70,6 @@ class FakeTonTransport(
 
     override suspend fun isQueryProcessed(walletAddress: String, queryId: QueryId): Boolean {
         checkHistory.add(walletAddress to queryId)
-        checkFaults.poll()?.let { throw it }
         return isProcessedLocally(walletAddress, queryId)
     }
 

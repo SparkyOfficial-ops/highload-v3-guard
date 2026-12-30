@@ -168,12 +168,6 @@ class InMemoryGuardStore : GuardStore {
         PackedBatchResult(batch, updated)
     }
 
-    override fun markBatchPacked(batchId: Long, bocBase64: String, nowEpochMs: Long): PayoutBatch = synchronized(lock) {
-        val b = requireBatch(batchId)
-        BatchStateMachine.requireTransition(batchId, b.state, BatchState.PACKED)
-        b.copy(state = BatchState.PACKED, bocBase64 = bocBase64, lastError = null).also { batchesById[batchId] = it }
-    }
-
     override fun markBatchSent(batchId: Long, sentAtEpochMs: Long): PayoutBatch = synchronized(lock) {
         val b = requireBatch(batchId)
         BatchStateMachine.requireTransition(batchId, b.state, BatchState.SENT)

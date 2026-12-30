@@ -47,12 +47,12 @@ data class SlotWindowPolicy(
         releasedAtEpochMs + holdDurationMs
 }
 
-interface QueryIdAllocator {
-    val policy: SlotWindowPolicy
+open class QueryIdAllocator(
+    val policy: SlotWindowPolicy = SlotWindowPolicy(),
+) {
+    open fun computeNext(current: QueryIdCursor?): QueryId = policy.nextCandidate(current)
 
-    fun computeNext(current: QueryIdCursor?): QueryId = policy.nextCandidate(current)
-
-    fun verifyReusable(
+    open fun verifyReusable(
         walletAddress: String,
         candidate: QueryId,
         previousReleasedAtMs: Long?,
@@ -69,6 +69,6 @@ interface QueryIdAllocator {
     }
 }
 
-class DefaultQueryIdAllocator(
-    override val policy: SlotWindowPolicy = SlotWindowPolicy(),
-) : QueryIdAllocator
+@Suppress("FunctionName")
+fun DefaultQueryIdAllocator(policy: SlotWindowPolicy = SlotWindowPolicy()): QueryIdAllocator =
+    QueryIdAllocator(policy)

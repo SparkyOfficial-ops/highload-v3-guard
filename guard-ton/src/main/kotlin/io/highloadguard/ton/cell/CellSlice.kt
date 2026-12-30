@@ -8,9 +8,6 @@ class CellSlice(private val cell: Cell) {
     private var bitPos = 0
     private var refPos = 0
 
-    val remainingBits: Int get() = cell.bitLength - bitPos
-    val remainingRefs: Int get() = cell.refs.size - refPos
-
     fun loadBit(): Boolean {
         require(bitPos < cell.bitLength) { "cell slice underflow" }
         val byteIdx = bitPos / 8

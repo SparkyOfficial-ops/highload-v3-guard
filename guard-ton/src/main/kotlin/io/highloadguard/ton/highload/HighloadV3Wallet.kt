@@ -11,8 +11,6 @@ class HighloadV3Wallet(
     val userFriendlyAddress: String
         get() = address.toUserFriendly(bounceable = true)
 
-    fun messageBuilder(): HighloadV3MessageBuilder = HighloadV3MessageBuilder(keyPair, config)
-
     companion object {
         fun of(address: String, keyPair: Ed25519KeyPair, config: HighloadV3Config = HighloadV3Config()): HighloadV3Wallet =
             HighloadV3Wallet(TonAddress.parse(address), keyPair, config)

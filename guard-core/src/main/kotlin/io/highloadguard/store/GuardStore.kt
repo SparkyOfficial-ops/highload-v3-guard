@@ -66,8 +66,6 @@ interface GuardStore : AutoCloseable {
         nowEpochMs: Long,
     ): PackedBatchResult?
 
-    fun markBatchPacked(batchId: Long, bocBase64: String, nowEpochMs: Long): PayoutBatch
-
     fun markBatchSent(batchId: Long, sentAtEpochMs: Long): PayoutBatch
 
     fun recordBatchRetry(batchId: Long, error: String?, nowEpochMs: Long): PayoutBatch

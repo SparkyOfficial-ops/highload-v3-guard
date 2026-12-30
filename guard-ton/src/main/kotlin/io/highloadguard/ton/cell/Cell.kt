@@ -80,9 +80,7 @@ class CellBuilder {
     private var bitLen = 0
     private val refs = mutableListOf<Cell>()
 
-    val bitsUsed: Int get() = bitLen
     val remainingBits: Int get() = Cell.MAX_BITS - bitLen
-    val refsCount: Int get() = refs.size
 
     fun storeBit(bit: Boolean): CellBuilder = apply {
         require(bitLen + 1 <= Cell.MAX_BITS) { "cell bit overflow" }

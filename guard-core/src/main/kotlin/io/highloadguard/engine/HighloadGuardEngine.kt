@@ -350,7 +350,9 @@ class HighloadGuardEngine(
                     validUntilSeconds = validUntil,
                     items = items,
                     jettonWalletAddresses = resolvedJettonWallets,
-                )
+                ).also { signed ->
+                    log.debug("Signed batch message queryId={} msgHash={}", queryId, signed.messageHashHex)
+                }
             }
             if (packed != null) {
                 metrics.recordBatchTransition(BatchState.PACKED)
