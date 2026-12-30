@@ -147,6 +147,7 @@ class SpringTonPayoutService(
         engine.close()
     }
 
+    // kotachi-ignore[unwired-code]: public Spring service bean API invoked by host application controllers
     fun sendTon(idempotencyKey: String, destination: String, amountNano: Long, comment: String? = null): PayoutItem =
         sendTon(idempotencyKey, destination, BigInteger.valueOf(amountNano), comment)
 
@@ -161,6 +162,7 @@ class SpringTonPayoutService(
             )
         )
 
+    // kotachi-ignore[unwired-code]: public Spring service bean API invoked by host application controllers
     fun sendJetton(
         idempotencyKey: String,
         destination: String,
@@ -186,5 +188,6 @@ class SpringTonPayoutService(
             )
         )
 
+    // kotachi-ignore[unwired-code]: public Spring service bean API invoked by host application controllers
     fun status(idempotencyKey: String): PayoutItem? = engine.findPayout(idempotencyKey)
 }

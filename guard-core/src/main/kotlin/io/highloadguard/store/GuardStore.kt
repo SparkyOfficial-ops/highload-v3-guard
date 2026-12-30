@@ -1,6 +1,8 @@
 package io.highloadguard.store
 
 import io.highloadguard.allocator.QueryIdAllocator
+import io.highloadguard.allocator.QueryIdExhaustedException
+import io.highloadguard.fsm.BatchStateMachine
 import io.highloadguard.model.BatchState
 import io.highloadguard.model.PayoutBatch
 import io.highloadguard.model.PayoutItem
@@ -104,4 +106,21 @@ interface GuardStore : AutoCloseable {
     fun tryAcquireWalletLock(walletAddress: String): AutoCloseable? = AutoCloseable {}
 
     override fun close() {}
+}
+
+internal fun verifySlotOccupantReusable(
+    occupant: PayoutBatch,
+    walletAddress: String,
+    candidate: QueryId,
+    nowEpochMs: Long,
+    allocator: QueryIdAllocator,
+) {
+    if (!BatchStateMachine.isTerminal(occupant.state) || occupant.releasedAt == null) {
+        throw QueryIdExhaustedException(
+            walletAddress = walletAddress,
+            candidate = candidate,
+            reusableAfterEpochMs = nowEpochMs + allocator.policy.holdDurationMs,
+        )
+    }
+    allocator.verifyReusable(walletAddress, candidate, occupant.releasedAt, nowEpochMs)
 }

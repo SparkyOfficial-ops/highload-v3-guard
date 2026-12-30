@@ -33,3 +33,22 @@ subprojects {
         useJUnitPlatform()
     }
 }
+
+val libraryModules = setOf(
+    "guard-core",
+    "guard-store-sqlite",
+    "guard-store-pg",
+    "guard-ton",
+    "guard-metrics",
+)
+
+subprojects.filter { it.name in libraryModules }.forEach { proj ->
+    proj.apply(plugin = "maven-publish")
+    proj.extensions.configure<PublishingExtension>("publishing") {
+        publications {
+            create<MavenPublication>("maven") {
+                from(proj.components["java"])
+            }
+        }
+    }
+}

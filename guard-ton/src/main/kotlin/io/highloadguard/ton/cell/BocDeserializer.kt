@@ -1,6 +1,5 @@
 package io.highloadguard.ton.cell
 
-import io.highloadguard.ton.crypto.Crc
 import java.util.Base64
 
 object BocDeserializer {
@@ -37,12 +36,7 @@ object BocDeserializer {
 
         val endOffset = if (hasCrc32c) {
             require(bytes.size >= 14) { "BOC with CRC32C too short: ${bytes.size}" }
-            val expected = Crc.crc32c(bytes, 0, bytes.size - 4)
-            val actual = (bytes[bytes.size - 4].toInt() and 0xFF) or
-                ((bytes[bytes.size - 3].toInt() and 0xFF) shl 8) or
-                ((bytes[bytes.size - 2].toInt() and 0xFF) shl 16) or
-                ((bytes[bytes.size - 1].toInt() and 0xFF) shl 24)
-            require(expected == actual) { "BOC CRC32C checksum mismatch" }
+            require(BocSerializer.hasValidCrc32c(bytes)) { "BOC CRC32C checksum mismatch" }
             bytes.size - 4
         } else {
             bytes.size

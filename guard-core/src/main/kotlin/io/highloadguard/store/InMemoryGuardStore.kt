@@ -107,29 +107,15 @@ class InMemoryGuardStore : GuardStore {
 
         val candidate = allocateSlot(walletAddress, allocator, nowEpochMs)
         val signed = messageSigner(candidate, validUntilSeconds, queued)
-        val batchId = batchSeq.incrementAndGet()
-        val batch = PayoutBatch(
-            id = batchId,
+        createBatchInMemory(
             walletAddress = walletAddress,
-            queryId = candidate,
+            candidate = candidate,
             state = BatchState.PACKED,
             bocBase64 = signed.bocBase64,
-            validUntil = signed.validUntilSeconds,
-            sentAt = null,
-            confirmedAt = null,
-            retryCount = 0,
-            lastError = null,
-            createdAt = nowEpochMs,
-            releasedAt = null,
+            validUntilSeconds = signed.validUntilSeconds,
+            nowEpochMs = nowEpochMs,
+            queued = queued,
         )
-        batchesById[batchId] = batch
-        val updated = queued.map {
-            val next = it.copy(batchId = batchId, status = PayoutStatus.IN_BATCH)
-            itemsById[it.id] = next
-            next
-        }
-        cursors[walletAddress] = QueryIdCursor(walletAddress, candidate.shift, candidate.bitNumber, nowEpochMs)
-        PackedBatchResult(batch, updated)
     }
 
     override fun createPendingBatch(
@@ -143,13 +129,33 @@ class InMemoryGuardStore : GuardStore {
         if (queued.isEmpty()) return@synchronized null
 
         val candidate = allocateSlot(walletAddress, allocator, nowEpochMs)
+        createBatchInMemory(
+            walletAddress = walletAddress,
+            candidate = candidate,
+            state = BatchState.PENDING,
+            bocBase64 = null,
+            validUntilSeconds = validUntilSeconds,
+            nowEpochMs = nowEpochMs,
+            queued = queued,
+        )
+    }
+
+    private fun createBatchInMemory(
+        walletAddress: String,
+        candidate: QueryId,
+        state: BatchState,
+        bocBase64: String?,
+        validUntilSeconds: Long,
+        nowEpochMs: Long,
+        queued: List<PayoutItem>,
+    ): PackedBatchResult {
         val batchId = batchSeq.incrementAndGet()
         val batch = PayoutBatch(
             id = batchId,
             walletAddress = walletAddress,
             queryId = candidate,
-            state = BatchState.PENDING,
-            bocBase64 = null,
+            state = state,
+            bocBase64 = bocBase64,
             validUntil = validUntilSeconds,
             sentAt = null,
             confirmedAt = null,
@@ -165,7 +171,7 @@ class InMemoryGuardStore : GuardStore {
             next
         }
         cursors[walletAddress] = QueryIdCursor(walletAddress, candidate.shift, candidate.bitNumber, nowEpochMs)
-        PackedBatchResult(batch, updated)
+        return PackedBatchResult(batch, updated)
     }
 
     override fun markBatchSent(batchId: Long, sentAtEpochMs: Long): PayoutBatch = synchronized(lock) {
@@ -217,18 +223,7 @@ class InMemoryGuardStore : GuardStore {
         val b = requireBatch(batchId)
         check(b.state == BatchState.EXPIRED) { "batch#$batchId is ${b.state}" }
         BatchStateMachine.requireTransition(batchId, b.state, BatchState.FAILED)
-        batchesById[batchId] = b.copy(
-            state = BatchState.FAILED,
-            lastError = "requeued to new query_id",
-            releasedAt = b.releasedAt ?: nowEpochMs,
-        )
-        val requeued = mutableListOf<PayoutItem>()
-        for (item in itemsById.values.filter { it.batchId == batchId }) {
-            val next = item.copy(batchId = null, status = PayoutStatus.QUEUED)
-            itemsById[item.id] = next
-            requeued.add(next)
-        }
-        requeued
+        failAndRequeueInMemory(batchId, b, "requeued to new query_id", nowEpochMs)
     }
 
     override fun expireAndRequeueBatch(batchId: Long, error: String?, nowEpochMs: Long): List<PayoutItem> = synchronized(lock) {
@@ -236,10 +231,19 @@ class InMemoryGuardStore : GuardStore {
         BatchStateMachine.requireTransition(batchId, b.state, BatchState.EXPIRED)
         BatchStateMachine.requireTransition(batchId, BatchState.EXPIRED, BatchState.FAILED)
         val releasedAt = maxOf(b.validUntil * 1000L, nowEpochMs)
-        batchesById[batchId] = b.copy(
+        failAndRequeueInMemory(batchId, b, error ?: "expired and requeued to new query_id", releasedAt)
+    }
+
+    private fun failAndRequeueInMemory(
+        batchId: Long,
+        batch: PayoutBatch,
+        reason: String,
+        releasedAt: Long,
+    ): List<PayoutItem> {
+        batchesById[batchId] = batch.copy(
             state = BatchState.FAILED,
-            lastError = error ?: "expired and requeued to new query_id",
-            releasedAt = b.releasedAt ?: releasedAt,
+            lastError = reason,
+            releasedAt = batch.releasedAt ?: releasedAt,
         )
         val requeued = mutableListOf<PayoutItem>()
         for (item in itemsById.values.filter { it.batchId == batchId }) {
@@ -247,7 +251,7 @@ class InMemoryGuardStore : GuardStore {
             itemsById[item.id] = next
             requeued.add(next)
         }
-        requeued
+        return requeued
     }
 
     override fun findBatch(batchId: Long): PayoutBatch? = synchronized(lock) { batchesById[batchId] }
@@ -334,10 +338,7 @@ class InMemoryGuardStore : GuardStore {
         val candidate = allocator.computeNext(cursors[walletAddress])
         val occupant = batchesById.values.find { it.walletAddress == walletAddress && it.queryId == candidate }
         if (occupant != null) {
-            if (!BatchStateMachine.isTerminal(occupant.state) || occupant.releasedAt == null) {
-                throw QueryIdExhaustedException(walletAddress, candidate, nowEpochMs + allocator.policy.holdDurationMs)
-            }
-            allocator.verifyReusable(walletAddress, candidate, occupant.releasedAt, nowEpochMs)
+            verifySlotOccupantReusable(occupant, walletAddress, candidate, nowEpochMs, allocator)
             batchesById.remove(occupant.id)
         }
         return candidate

@@ -1,7 +1,6 @@
 package io.highloadguard.store.jdbc
 
 import io.highloadguard.allocator.QueryIdAllocator
-import io.highloadguard.allocator.QueryIdExhaustedException
 import io.highloadguard.fsm.BatchStateMachine
 import io.highloadguard.model.Asset
 import io.highloadguard.model.BatchState
@@ -14,6 +13,7 @@ import io.highloadguard.model.QueryIdCursor
 import io.highloadguard.store.GuardStore
 import io.highloadguard.store.PackedBatchResult
 import io.highloadguard.store.StoreStats
+import io.highloadguard.store.verifySlotOccupantReusable
 import io.highloadguard.ton.SignedBatchMessage
 import java.math.BigInteger
 import java.sql.Connection
@@ -513,14 +513,7 @@ abstract class AbstractJdbcGuardStore : GuardStore {
         val candidate = allocator.computeNext(cursor)
         val occupant = findBatchBySlotInternal(conn, walletAddress, candidate)
         if (occupant != null) {
-            if (!BatchStateMachine.isTerminal(occupant.state) || occupant.releasedAt == null) {
-                throw QueryIdExhaustedException(
-                    walletAddress = walletAddress,
-                    candidate = candidate,
-                    reusableAfterEpochMs = nowEpochMs + allocator.policy.holdDurationMs,
-                )
-            }
-            allocator.verifyReusable(walletAddress, candidate, occupant.releasedAt, nowEpochMs)
+            verifySlotOccupantReusable(occupant, walletAddress, candidate, nowEpochMs, allocator)
             archiveBatchForSlotReuse(conn, occupant, nowEpochMs)
         }
         return candidate

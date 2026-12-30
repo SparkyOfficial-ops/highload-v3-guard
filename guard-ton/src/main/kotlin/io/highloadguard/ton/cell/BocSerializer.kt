@@ -84,15 +84,20 @@ object BocSerializer {
         }
         val flags = bytes[4].toInt() and 0xFF
         val hasCrc = (flags and 0x40) != 0
-        if (hasCrc) {
-            val expected = Crc.crc32c(bytes, 0, bytes.size - 4)
-            val actual = (bytes[bytes.size - 4].toInt() and 0xFF) or
-                ((bytes[bytes.size - 3].toInt() and 0xFF) shl 8) or
-                ((bytes[bytes.size - 2].toInt() and 0xFF) shl 16) or
-                ((bytes[bytes.size - 1].toInt() and 0xFF) shl 24)
-            if (expected != actual) return false
+        if (hasCrc && !hasValidCrc32c(bytes)) {
+            return false
         }
         return true
+    }
+
+    internal fun hasValidCrc32c(bytes: ByteArray): Boolean {
+        if (bytes.size < 4) return false
+        val expected = Crc.crc32c(bytes, 0, bytes.size - 4)
+        val actual = (bytes[bytes.size - 4].toInt() and 0xFF) or
+            ((bytes[bytes.size - 3].toInt() and 0xFF) shl 8) or
+            ((bytes[bytes.size - 2].toInt() and 0xFF) shl 16) or
+            ((bytes[bytes.size - 1].toInt() and 0xFF) shl 24)
+        return expected == actual
     }
 
     private fun topologicalOrder(root: Cell): List<Cell> {
