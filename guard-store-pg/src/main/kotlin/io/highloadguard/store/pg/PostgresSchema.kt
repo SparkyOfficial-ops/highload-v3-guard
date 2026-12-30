@@ -52,7 +52,7 @@ object PostgresSchema {
                 wallet_address  TEXT,
                 batch_id        BIGINT REFERENCES payout_batches(id),
                 destination     TEXT NOT NULL,
-                amount_nano     BIGINT NOT NULL,
+                amount_nano     TEXT NOT NULL,
                 asset_type      TEXT NOT NULL,
                 asset_master    TEXT,
                 comment         TEXT,

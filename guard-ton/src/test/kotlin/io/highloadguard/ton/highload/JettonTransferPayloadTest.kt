@@ -44,4 +44,20 @@ class JettonTransferPayloadTest {
         assertTrue(cell.refs.size == 1)
         assertTrue(cell.maxDepth >= 1)
     }
+
+    @Test
+    fun `supports 18-decimal BigInteger jetton amounts exceeding Long MAX_VALUE`() {
+        val hugeAmount = BigInteger("100000000000000000000000000") // 10^26 > Long.MAX_VALUE
+        val cell = JettonTransferPayloadBuilder.buildTransferBody(
+            queryId = 100L,
+            jettonAmount = hugeAmount,
+            destination = dest,
+            responseDestination = response,
+            forwardTonAmount = 1_000_000L,
+        )
+        val slice = CellSlice(cell)
+        assertEquals(JettonTransferPayloadBuilder.OP_JETTON_TRANSFER, slice.loadUInt(32))
+        assertEquals(100L, slice.loadUInt(64))
+        assertEquals(hugeAmount, slice.loadCoins())
+    }
 }

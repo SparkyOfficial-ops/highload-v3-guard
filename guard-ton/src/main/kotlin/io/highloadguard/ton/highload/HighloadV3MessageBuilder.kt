@@ -11,6 +11,7 @@ import io.highloadguard.ton.cell.Cell
 import io.highloadguard.ton.cell.CellBuilder
 import io.highloadguard.ton.crypto.Ed25519KeyPair
 import io.highloadguard.ton.crypto.TonAddress
+import java.math.BigInteger
 
 class HighloadV3MessageBuilder(
     private val keyPair: Ed25519KeyPair,
@@ -39,7 +40,7 @@ class HighloadV3MessageBuilder(
 
         val selfInternalMsg = buildInternalMessage(
             destination = walletAddr,
-            amountNano = 0L,
+            amountNano = BigInteger.ZERO,
             bounce = false,
             body = internalBody,
         )
@@ -136,7 +137,7 @@ class HighloadV3MessageBuilder(
                 )
                 buildInternalMessage(
                     destination = jwAddr,
-                    amountNano = config.jettonFeeConfig.attachTonNano,
+                    amountNano = BigInteger.valueOf(config.jettonFeeConfig.attachTonNano),
                     bounce = true,
                     body = body,
                 )
@@ -158,7 +159,7 @@ class HighloadV3MessageBuilder(
 
     private fun buildInternalMessage(
         destination: TonAddress,
-        amountNano: Long,
+        amountNano: BigInteger,
         bounce: Boolean,
         body: Cell?,
     ): Cell {

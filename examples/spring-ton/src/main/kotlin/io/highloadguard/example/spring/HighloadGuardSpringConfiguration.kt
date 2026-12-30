@@ -31,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import java.math.BigInteger
 import java.nio.file.Path
 
 data class SpringTonGuardProperties(
@@ -147,6 +148,9 @@ class SpringTonPayoutService(
     }
 
     fun sendTon(idempotencyKey: String, destination: String, amountNano: Long, comment: String? = null): PayoutItem =
+        sendTon(idempotencyKey, destination, BigInteger.valueOf(amountNano), comment)
+
+    fun sendTon(idempotencyKey: String, destination: String, amountNano: BigInteger, comment: String? = null): PayoutItem =
         engine.enqueue(
             PayoutRequest(
                 idempotencyKey = idempotencyKey,
@@ -162,6 +166,14 @@ class SpringTonPayoutService(
         destination: String,
         jettonMaster: String,
         amountUnits: Long,
+        comment: String? = null,
+    ): PayoutItem = sendJetton(idempotencyKey, destination, jettonMaster, BigInteger.valueOf(amountUnits), comment)
+
+    fun sendJetton(
+        idempotencyKey: String,
+        destination: String,
+        jettonMaster: String,
+        amountUnits: BigInteger,
         comment: String? = null,
     ): PayoutItem =
         engine.enqueue(

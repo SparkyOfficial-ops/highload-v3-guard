@@ -3,6 +3,7 @@ package io.highloadguard.ton.highload
 import io.highloadguard.ton.cell.Cell
 import io.highloadguard.ton.cell.CellBuilder
 import io.highloadguard.ton.crypto.TonAddress
+import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 
 object JettonTransferPayloadBuilder {
@@ -32,6 +33,24 @@ object JettonTransferPayloadBuilder {
     fun buildTransferBody(
         queryId: Long,
         jettonAmount: Long,
+        destination: TonAddress,
+        responseDestination: TonAddress,
+        forwardTonAmount: Long,
+        forwardComment: String? = null,
+        customPayload: Cell? = null,
+    ): Cell = buildTransferBody(
+        queryId = queryId,
+        jettonAmount = BigInteger.valueOf(jettonAmount),
+        destination = destination,
+        responseDestination = responseDestination,
+        forwardTonAmount = forwardTonAmount,
+        forwardComment = forwardComment,
+        customPayload = customPayload,
+    )
+
+    fun buildTransferBody(
+        queryId: Long,
+        jettonAmount: BigInteger,
         destination: TonAddress,
         responseDestination: TonAddress,
         forwardTonAmount: Long,

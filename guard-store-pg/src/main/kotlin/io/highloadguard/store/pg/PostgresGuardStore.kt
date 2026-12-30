@@ -18,6 +18,7 @@ import io.highloadguard.store.GuardStore
 import io.highloadguard.store.PackedBatchResult
 import io.highloadguard.store.StoreStats
 import io.highloadguard.ton.SignedBatchMessage
+import java.math.BigInteger
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -121,7 +122,7 @@ class PostgresGuardStore(
             ps.setString(1, request.idempotencyKey)
             setNullableString(ps, 2, walletAddress)
             ps.setString(3, request.destination)
-            ps.setLong(4, request.amountNano)
+            ps.setString(4, request.amountNano.toString())
             ps.setString(5, request.asset.typeName)
             setNullableString(ps, 6, request.asset.masterAddress)
             setNullableString(ps, 7, request.comment)
@@ -887,7 +888,7 @@ class PostgresGuardStore(
             idempotencyKey = rs.getString("idempotency_key"),
             batchId = batchId,
             destination = rs.getString("destination"),
-            amountNano = rs.getLong("amount_nano"),
+            amountNano = BigInteger(rs.getString("amount_nano")),
             asset = Asset.fromRaw(rs.getString("asset_type"), rs.getString("asset_master")),
             comment = rs.getString("comment"),
             payloadBoc = rs.getString("payload_boc"),

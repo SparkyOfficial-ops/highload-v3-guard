@@ -181,7 +181,7 @@ class GuardCli(
     private fun runEnqueue(cli: ParsedCli): Int {
         val key = cli.opt("key") ?: error("--key is required")
         val dest = cli.opt("to") ?: error("--to is required")
-        val amount = cli.opt("amount")?.toLongOrNull() ?: error("--amount (nano) is required")
+        val amount = cli.opt("amount")?.toBigIntegerOrNull() ?: error("--amount (nano/units) is required")
         val jettonMaster = cli.opt("jetton")
         val comment = cli.opt("comment")
         require(TonAddress.isValid(dest)) { "Invalid destination TON address: $dest" }

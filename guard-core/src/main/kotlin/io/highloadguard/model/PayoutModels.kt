@@ -1,5 +1,7 @@
 package io.highloadguard.model
 
+import java.math.BigInteger
+
 enum class PayoutStatus {
     QUEUED,
     IN_BATCH,
@@ -20,15 +22,36 @@ enum class BatchState {
 data class PayoutRequest(
     val idempotencyKey: String,
     val destination: String,
-    val amountNano: Long,
+    val amountNano: BigInteger,
     val asset: Asset,
     val comment: String? = null,
     val payloadBoc: String? = null,
 ) {
+    constructor(
+        idempotencyKey: String,
+        destination: String,
+        amountNano: Long,
+        asset: Asset,
+        comment: String? = null,
+        payloadBoc: String? = null,
+    ) : this(
+        idempotencyKey = idempotencyKey,
+        destination = destination,
+        amountNano = BigInteger.valueOf(amountNano),
+        asset = asset,
+        comment = comment,
+        payloadBoc = payloadBoc,
+    )
+
     init {
         require(idempotencyKey.isNotBlank()) { "idempotencyKey must not be blank" }
         require(destination.isNotBlank()) { "destination must not be blank" }
-        require(amountNano > 0L) { "amountNano must be positive, got $amountNano" }
+        require(amountNano > BigInteger.ZERO) { "amountNano must be positive, got $amountNano" }
+        require(amountNano <= MAX_COINS) { "amountNano exceeds 120-bit VarUInteger 16 max: $amountNano" }
+    }
+
+    companion object {
+        val MAX_COINS: BigInteger = BigInteger.ONE.shiftLeft(120).subtract(BigInteger.ONE)
     }
 }
 
@@ -37,13 +60,37 @@ data class PayoutItem(
     val idempotencyKey: String,
     val batchId: Long?,
     val destination: String,
-    val amountNano: Long,
+    val amountNano: BigInteger,
     val asset: Asset,
     val comment: String?,
     val payloadBoc: String?,
     val status: PayoutStatus,
     val createdAt: Long,
-)
+) {
+    constructor(
+        id: Long,
+        idempotencyKey: String,
+        batchId: Long?,
+        destination: String,
+        amountNano: Long,
+        asset: Asset,
+        comment: String?,
+        payloadBoc: String?,
+        status: PayoutStatus,
+        createdAt: Long,
+    ) : this(
+        id = id,
+        idempotencyKey = idempotencyKey,
+        batchId = batchId,
+        destination = destination,
+        amountNano = BigInteger.valueOf(amountNano),
+        asset = asset,
+        comment = comment,
+        payloadBoc = payloadBoc,
+        status = status,
+        createdAt = createdAt,
+    )
+}
 
 data class PayoutBatch(
     val id: Long,

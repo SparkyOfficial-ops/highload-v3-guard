@@ -3,6 +3,7 @@ package io.highloadguard.engine
 import io.highloadguard.model.Asset
 import io.highloadguard.model.JettonFeeConfig
 import io.highloadguard.model.PayoutItem
+import java.math.BigInteger
 
 enum class FlushReason {
     MAX_BATCH_SIZE,
@@ -41,13 +42,16 @@ class AdaptiveBatcher(
     }
 
     fun estimateRequiredTonNano(items: List<PayoutItem>, baseBatchOverheadNano: Long = 20_000_000L): Long {
-        var total = baseBatchOverheadNano
+        var total = BigInteger.valueOf(baseBatchOverheadNano)
         for (item in items) {
-            total += when (item.asset) {
-                is Asset.Ton -> item.amountNano + jettonFeeConfig.internalMessageOverheadNano
-                is Asset.Jetton -> jettonFeeConfig.perJettonTransferTonCost()
-            }
+            total = total.add(
+                when (item.asset) {
+                    is Asset.Ton -> item.amountNano.add(BigInteger.valueOf(jettonFeeConfig.internalMessageOverheadNano))
+                    is Asset.Jetton -> BigInteger.valueOf(jettonFeeConfig.perJettonTransferTonCost())
+                }
+            )
         }
-        return total
+        val maxLong = BigInteger.valueOf(Long.MAX_VALUE)
+        return if (total > maxLong) Long.MAX_VALUE else total.toLong()
     }
 }

@@ -150,4 +150,14 @@ class SqliteGuardStoreTest {
             assertEquals(0, store.listRecentBatches(limit = 10, state = BatchState.EXPIRED).size)
         }
     }
+
+    @Test
+    fun `persists BigInteger jetton amounts exceeding Long MAX_VALUE`() {
+        newStore().use { store ->
+            val huge = java.math.BigInteger("99999999999999999999999999999")
+            val res = store.enqueue(PayoutRequest("big-1", "EQA", huge, Asset.Jetton("EQM")), 1_000L)
+            assertEquals(huge, res.item.amountNano)
+            assertEquals(huge, store.findItemByIdempotencyKey("big-1")!!.amountNano)
+        }
+    }
 }
