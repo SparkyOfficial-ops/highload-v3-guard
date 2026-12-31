@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (for example, 0.3.1)"
+        required: true
+        type: string
+      publish_maven_central:
+        description: "Publish artifacts to Maven Central"
+        required: false
+        default: true
+        type: boolean
+      publish_github_packages:
+        description: "Publish artifacts to GitHub Packages"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    name: Verify, publish, and create GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VER="${{ inputs.version }}"
+            TAG="v${VER#v}"
+            VER="${VER#v}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run full check suite
+        run: ./gradlew check -PreleaseVersion="${{ steps.version.outputs.version }}" --stacktrace
+
+      - name: Build guard-cli release distributions
+        run: |
+          ./gradlew :guard-cli:distZip :guard-cli:distTar \
+            -PreleaseVersion="${{ steps.version.outputs.version }}"
+          mkdir -p release-assets
+          cp guard-cli/build/distributions/*.zip release-assets/
+          cp guard-cli/build/distributions/*.tar release-assets/
+          (cd release-assets && sha256sum * > checksums.sha256)
+
+      - name: Publish to Maven Central
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_maven_central }}
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyId: ${{ secrets.SIGNING_KEY_ID }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_PASSWORD }}
+        run: |
+          if [ -z "$ORG_GRADLE_PROJECT_mavenCentralUsername" ] || [ -z "$ORG_GRADLE_PROJECT_mavenCentralPassword" ]; then
+            echo "Skipping Maven Central publish: MAVEN_CENTRAL_USERNAME / MAVEN_CENTRAL_PASSWORD secrets are not configured."
+            exit 0
+          fi
+          ./gradlew publishToMavenCentral \
+            -PreleaseVersion="${{ steps.version.outputs.version }}" \
+            --no-configuration-cache
+
+      - name: Publish to GitHub Packages
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_github_packages }}
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./gradlew publishAllPublicationsToGitHubPackagesRepository \
+            -PreleaseVersion="${{ steps.version.outputs.version }}" \
+            -PskipSigning=true \
+            --no-configuration-cache
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.zip
+            release-assets/*.tar
+            release-assets/checksums.sha256
