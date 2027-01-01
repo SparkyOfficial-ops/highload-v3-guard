@@ -40,10 +40,16 @@ class HighloadV3MessageBuilder(
 
         val selfInternalMsg = buildInternalMessage(
             destination = walletAddr,
-            amountNano = BigInteger.ZERO,
+            amountNano = BigInteger.valueOf(config.internalMessageValueNano),
             bounce = false,
             body = internalBody,
         )
+
+        val outerSendMode = if (config.internalMessageValueNano > 0L) {
+            config.defaultSendMode
+        } else {
+            HighloadV3Config.SEND_MODE_CARRY_ALL_REMAINING_BALANCE
+        }
 
         val createdAt = maxOf(0L, validUntilSeconds - config.timeoutSeconds)
 
@@ -52,7 +58,7 @@ class HighloadV3MessageBuilder(
         val msgInner = CellBuilder()
             .storeUInt(config.subwalletId, 32)
             .storeRef(selfInternalMsg)
-            .storeUInt(config.defaultSendMode.toLong(), 8)
+            .storeUInt(outerSendMode.toLong(), 8)
             .storeUInt(queryId.shift.toLong(), QueryId.SHIFT_BITS)
             .storeUInt(queryId.bitNumber.toLong(), QueryId.BIT_WIDTH)
             .storeUInt(createdAt, 64)

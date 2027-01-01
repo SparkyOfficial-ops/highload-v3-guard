@@ -99,4 +99,55 @@ class HighloadV3MessageBuilderTest {
         assertEquals(0xAABBCCDDL, CellSlice(outBody).loadUInt(32))
         assertEquals(0x12345678L, CellSlice(outBody.refs[0]).loadUInt(32))
     }
+
+    @Test
+    fun `attaches gas to self-internal message and falls back to carry-all mode when value is zero`() {
+        val kp = Ed25519KeyPair.generate()
+        val item = PayoutItem(1L, "k-gas", 1L, destA, 50_000_000L, Asset.Ton, null, null, PayoutStatus.IN_BATCH, 1L)
+
+        // Default config: positive self-internal value + defaultSendMode
+        val defaultMsg = HighloadV3MessageBuilder(kp).buildSignedBatch(
+            walletAddress = wallet,
+            queryId = QueryId(0, 2),
+            validUntilSeconds = 1_750_000_000L,
+            items = listOf(item),
+            jettonWalletAddresses = emptyMap(),
+        )
+        val defaultInner = BocDeserializer.fromBocBase64(defaultMsg.bocBase64).refs[0].refs[0]
+        val defaultInnerSlice = CellSlice(defaultInner)
+        assertEquals(HighloadV3Config.DEFAULT_SUBWALLET_ID, defaultInnerSlice.loadUInt(32))
+        val defaultSendMode = defaultInnerSlice.loadUInt(8).toInt()
+        assertEquals(
+            HighloadV3Config.SEND_MODE_PAY_FEES_SEPARATELY or HighloadV3Config.SEND_MODE_IGNORE_ERRORS,
+            defaultSendMode,
+        )
+        val selfInternalSlice = CellSlice(defaultInner.refs[0])
+        selfInternalSlice.loadUInt(4) // int_msg_info$0 + ihr_disabled + bounce + bounced
+        selfInternalSlice.loadAddress() // src (addr_none)
+        selfInternalSlice.loadAddress() // dest (wallet)
+        assertEquals(
+            java.math.BigInteger.valueOf(HighloadV3Config.DEFAULT_INTERNAL_MESSAGE_VALUE_NANO),
+            selfInternalSlice.loadCoins(),
+        )
+
+        // Zero self-internal value: automatically uses CARRY_ALL_REMAINING_BALANCE (128)
+        val carryAllBuilder = HighloadV3MessageBuilder(
+            kp,
+            HighloadV3Config(internalMessageValueNano = 0L),
+        )
+        val carryAllMsg = carryAllBuilder.buildSignedBatch(
+            walletAddress = wallet,
+            queryId = QueryId(0, 3),
+            validUntilSeconds = 1_750_000_000L,
+            items = listOf(item),
+            jettonWalletAddresses = emptyMap(),
+        )
+        val carryAllInner = BocDeserializer.fromBocBase64(carryAllMsg.bocBase64).refs[0].refs[0]
+        val carryAllSlice = CellSlice(carryAllInner)
+        carryAllSlice.loadUInt(32)
+        assertEquals(
+            HighloadV3Config.SEND_MODE_CARRY_ALL_REMAINING_BALANCE,
+            carryAllSlice.loadUInt(8).toInt(),
+        )
+    }
 }
