@@ -258,7 +258,7 @@ guard-cli list-batches [--state STATE] [--limit N]
 guard-cli list-items [--status STATUS] [--limit N]
 guard-cli inspect-batch <id> [--check-onchain] [--raw-boc]
 guard-cli enqueue --key KEY --to ADDR --amount NANO [--jetton MASTER] [--comment TEXT]
-guard-cli drain [--timeout-sec N]
+guard-cli drain [--wait-timeout-sec N]
 guard-cli requeue-expired <id>
 guard-cli fail-batch <id> [--reason TEXT]
 guard-cli daemon [--metrics-port PORT]

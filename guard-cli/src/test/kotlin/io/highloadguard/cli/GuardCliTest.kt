@@ -83,5 +83,10 @@ class GuardCliTest {
         val (c8, out8) = runCli("inspect-batch", "--raw-boc", "1", "--db", db.toString())
         assertEquals(0, c8, out8)
         assertTrue(out8.contains("boc_base64:   te6ccg=="))
+
+        // help documents --wait-timeout-sec so it does not collide with --timeout-sec
+        val (c9, out9) = runCli("help")
+        assertEquals(0, c9, out9)
+        assertTrue(out9.contains("drain [--wait-timeout-sec N]"))
     }
 }

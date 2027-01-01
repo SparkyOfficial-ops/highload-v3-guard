@@ -210,7 +210,7 @@ class GuardCli(
     }
 
     private fun runDrain(cli: ParsedCli): Int {
-        val timeoutSec = cli.opt("timeout-sec", default = "120")!!.toLong()
+        val waitTimeoutSec = cli.opt("wait-timeout-sec", default = "120")!!.toLong()
         openEngine(cli).use { (engine, _) ->
             engine.init()
             val drained = runBlocking {
@@ -223,7 +223,7 @@ class GuardCli(
                             "orphaned=${report.orphanedItemsRequeued} stuck_pending=${report.stuckPendingCleaned}"
                     )
                 }
-                engine.drain(timeoutSec * 1000L)
+                engine.drain(waitTimeoutSec * 1000L)
             }
             out.println("drain completed=$drained")
             return if (drained) 0 else 3
@@ -394,7 +394,7 @@ class GuardCli(
               list-items [--status STATUS] [--limit N]
               inspect-batch <id> [--check-onchain] [--raw-boc]
               enqueue --key KEY --to ADDR --amount NANO [--jetton MASTER] [--comment TEXT]
-              drain [--timeout-sec N]
+              drain [--wait-timeout-sec N]
               requeue-expired <id>
               fail-batch <id> [--reason TEXT]
               daemon [--metrics-port PORT]
