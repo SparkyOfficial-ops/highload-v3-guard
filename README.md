@@ -2,6 +2,7 @@
 
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.sparkyofficial-ops/guard-core)](https://central.sonatype.com/artifact/io.github.sparkyofficial-ops/guard-core)
 [![CI](https://github.com/SparkyOfficial-ops/highload-v3-guard/actions/workflows/ci.yml/badge.svg)](https://github.com/SparkyOfficial-ops/highload-v3-guard/actions/workflows/ci.yml)
+[![codecov](https://codecov.io/gh/SparkyOfficial-ops/highload-v3-guard/graph/badge.svg)](https://codecov.io/gh/SparkyOfficial-ops/highload-v3-guard)
 [![Release](https://img.shields.io/github/v/release/SparkyOfficial-ops/highload-v3-guard)](https://github.com/SparkyOfficial-ops/highload-v3-guard/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-sparkyofficial-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/sparkyofficial)

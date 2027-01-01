@@ -31,8 +31,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run checks and kotachi
-        run: ./gradlew check --stacktrace
+      - name: Run checks, coverage, and kotachi
+        run: ./gradlew check jacocoTestReport --stacktrace
+
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Build CLI distributions
         run: ./gradlew :guard-cli:distZip :guard-cli:distTar
